@@ -1,0 +1,98 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/mqttspy"
+)
+
+// version is set at build time (-ldflags "-X main.version=...")
+var version = "dev"
+
+var (
+	diags = diag.New()
+
+	listenMu sync.Mutex
+	listens  = map[string]string{} // name -> "addr" or "addr: error"
+)
+
+func setListen(name, addr string, err error) {
+	listenMu.Lock()
+	defer listenMu.Unlock()
+	if err != nil {
+		listens[name] = fmt.Sprintf("%s: %v", addr, err)
+	} else {
+		listens[name] = addr
+	}
+}
+
+// serveMQTT records what cameras send on the MQTT port (#18). A busy port is not fatal:
+// the Mosquitto add-on may use it.
+func serveMQTT(addr string) {
+	if addr == "" {
+		return
+	}
+	ln, err := net.Listen("tcp", addr)
+	setListen("mqtt", addr, err)
+	if err != nil {
+		log.Warn().Err(err).Msg("[main] mqtt: port busy, not recording MQTT (stop the Mosquitto add-on while testing)")
+		return
+	}
+	go func() {
+		err := mqttspy.Serve(ln, log, func(a string, rec map[string]any) { diags.Add("mqtt", a, rec) })
+		log.Warn().Err(err).Msg("[main] mqtt")
+	}()
+}
+
+// apiUnknown answers requests nothing else handles. A camera may call new paths.
+func apiUnknown(w http.ResponseWriter, r *http.Request) {
+	diags.Add("http", r.RemoteAddr, map[string]any{
+		"method": r.Method, "host": r.Host, "url": r.URL.RequestURI(), "headers": r.Header, "status": 404,
+	})
+	log.Debug().Str("addr", r.RemoteAddr).Str("host", r.Host).Msgf("[http] unknown %s %s", r.Method, r.URL.Path)
+	http.NotFound(w, r)
+}
+
+// apiDiagnostics returns a JSON file to attach to a GitHub issue. Private data is hidden.
+func apiDiagnostics(w http.ResponseWriter, _ *http.Request) {
+	opts, _ := readAddonOptions()
+	devices := []deviceJSON{}
+	for _, d := range server.Devices() {
+		devices = append(devices, toJSON(d))
+	}
+	events, logs := diags.Snapshot()
+	for i, l := range logs {
+		logs[i] = diag.RedactString(l)
+	}
+	listenMu.Lock()
+	ls := map[string]string{}
+	for k, v := range listens {
+		ls[k] = v
+	}
+	listenMu.Unlock()
+
+	out := map[string]any{
+		"note":    "Private data is hidden (tokens, passwords, WiFi names, public IPs, parts of camera IDs and MACs). Please check before you post it.",
+		"version": version,
+		"time":    time.Now().Format(time.RFC3339),
+		"options": opts,
+		"listen":  ls,
+		"devices": diag.Redact(devices),
+		"events":  diag.Redact(events),
+		"log":     logs,
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition",
+		fmt.Sprintf(`attachment; filename="a9-cam-diagnostics-%s.json"`, time.Now().Format("20060102-150405")))
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(out)
+}

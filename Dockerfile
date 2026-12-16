@@ -1,12 +1,13 @@
 # Builds the add-on image for one platform. Go cross-compiles, so no emulation is needed.
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 ARG TARGETOS TARGETARCH TARGETVARIANT
+ARG BUILD_VERSION=dev
 WORKDIR /src
 COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
 RUN GOARM=${TARGETVARIANT#v} CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags "-s -w" -o /a9cam .
+    go build -trimpath -ldflags "-s -w -X main.version=${BUILD_VERSION}" -o /a9cam .
 
 FROM alpine:3.22
 ARG BUILD_ARCH

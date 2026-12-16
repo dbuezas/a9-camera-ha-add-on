@@ -33,10 +33,15 @@ type Server struct {
 	// or starts or stops streaming. It must not block.
 	OnUpdate func(*Device)
 
+	// OnTrace, if set, gets what a camera sends before it is registered: HTTP API requests
+	// and the first TCP packet. For diagnostics. It must not block.
+	OnTrace func(kind, addr string, data map[string]any)
+
 	mu      sync.Mutex
 	devices map[string]*Device // by UID
 	udp     *net.UDPConn
 	udpDevs map[string]*Device // by UDP address
+	devInfo map[string]int     // getDevInfo requests since the last getA9ConfCheck, by UID
 }
 
 func NewServer() *Server {
@@ -96,6 +101,16 @@ func (s *Server) handleTCP(conn net.Conn) {
 
 	_ = conn.SetReadDeadline(time.Now().Add(tcpTimeout))
 	pkt, err := ReadPacket(conn)
+	if s.OnTrace != nil {
+		rec := map[string]any{"packet": "first"}
+		if err != nil {
+			rec["error"] = err.Error()
+		} else {
+			rec["cmd"] = pkt.Cmd
+			rec["payload"] = string(pkt.Payload)
+		}
+		s.OnTrace("tcp", conn.RemoteAddr().String(), rec)
+	}
 	if err != nil {
 		log.Debug().Err(err).Msg("[a9] tcp: no registration")
 		_ = conn.Close()
@@ -187,6 +202,9 @@ func (s *Server) handleUDP(addr *net.UDPAddr, pkt *Packet) {
 		}
 		if dev = s.deviceByIP(addr.IP); dev == nil {
 			s.Log.Debug().Str("addr", key).Msg("[a9] udp: unknown camera")
+			if s.OnTrace != nil {
+				s.OnTrace("udp", key, map[string]any{"packet": "unknown camera", "payload": string(pkt.Payload)})
+			}
 			return
 		}
 		s.mu.Lock()

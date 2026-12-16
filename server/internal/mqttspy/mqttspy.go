@@ -1,0 +1,269 @@
+// Package mqttspy is a tiny MQTT broker that only records what clients send.
+// Newer camera firmware (2025) tries port 1883 (#18). This shows what it wants there.
+// It accepts every client, grants every subscription and sends nothing on its own.
+package mqttspy
+
+import (
+	"bufio"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"time"
+
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
+	"github.com/rs/zerolog"
+)
+
+const maxPacket = 256 * 1024
+
+// MQTT packet types
+const (
+	typeConnect     = 1
+	typeConnack     = 2
+	typePublish     = 3
+	typePuback      = 4
+	typePubrec      = 5
+	typePubrel      = 6
+	typePubcomp     = 7
+	typeSubscribe   = 8
+	typeSuback      = 9
+	typeUnsubscribe = 10
+	typeUnsuback    = 11
+	typePingreq     = 12
+	typePingresp    = 13
+	typeDisconnect  = 14
+)
+
+// Trace gets one record for each packet a client sends
+type Trace func(addr string, data map[string]any)
+
+func Serve(ln net.Listener, log zerolog.Logger, trace Trace) error {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go handle(conn, log, trace)
+	}
+}
+
+func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
+	defer conn.Close()
+	addr := conn.RemoteAddr().String()
+	log = log.With().Str("addr", addr).Logger()
+	log.Info().Msg("[mqtt] client connected")
+	trace(addr, map[string]any{"packet": "tcp-open"})
+
+	r := bufio.NewReader(conn)
+	level := byte(4) // MQTT 3.1.1 until CONNECT says otherwise
+	for {
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Minute))
+		head, body, err := readPacket(r)
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				trace(addr, map[string]any{"packet": "error", "error": err.Error()})
+			}
+			log.Info().Err(err).Msg("[mqtt] client disconnected")
+			return
+		}
+		typ, flags := head>>4, head&0x0f
+		rec, reply := parse(typ, flags, body, &level)
+		trace(addr, rec)
+		log.Info().Interface("packet", rec["packet"]).Interface("topic", rec["topic"]).
+			Interface("client_id", rec["client_id"]).Msg("[mqtt]")
+		log.Debug().Msgf("[mqtt] %v", rec)
+		if reply != nil {
+			if _, err = conn.Write(reply); err != nil {
+				return
+			}
+		}
+		if typ == typeDisconnect {
+			return
+		}
+	}
+}
+
+func readPacket(r *bufio.Reader) (byte, []byte, error) {
+	head, err := r.ReadByte()
+	if err != nil {
+		return 0, nil, err
+	}
+	n, mul := 0, 1
+	for i := 0; ; i++ {
+		b, err := r.ReadByte()
+		if err != nil {
+			return 0, nil, err
+		}
+		n += int(b&0x7f) * mul
+		if b&0x80 == 0 {
+			break
+		}
+		if i == 3 {
+			return 0, nil, errors.New("bad remaining length")
+		}
+		mul *= 128
+	}
+	if n > maxPacket {
+		return 0, nil, errors.New("packet too big")
+	}
+	body := make([]byte, n)
+	_, err = io.ReadFull(r, body)
+	return head, body, err
+}
+
+// parse describes one packet and makes the answer of a broker that accepts everything
+func parse(typ, flags byte, body []byte, level *byte) (map[string]any, []byte) {
+	p := &reader{b: body}
+	switch typ {
+	case typeConnect:
+		rec := map[string]any{"packet": "connect"}
+		rec["protocol"] = p.str()
+		*level = p.byte()
+		rec["level"] = *level
+		cf := p.byte()
+		rec["clean_session"] = cf&0x02 != 0
+		rec["keepalive"] = p.u16()
+		if *level >= 5 {
+			p.props()
+		}
+		rec["client_id"] = p.str()
+		if cf&0x04 != 0 {
+			if *level >= 5 {
+				p.props()
+			}
+			rec["will_topic"] = p.str()
+			rec["will_payload"] = diag.Text(p.bin())
+		}
+		if cf&0x80 != 0 {
+			rec["username"] = p.str()
+		}
+		if cf&0x40 != 0 {
+			rec["password"] = diag.Text(p.bin())
+		}
+		p.check(rec)
+		if *level >= 5 {
+			return rec, []byte{typeConnack << 4, 3, 0, 0, 0}
+		}
+		return rec, []byte{typeConnack << 4, 2, 0, 0}
+
+	case typePublish:
+		qos := (flags >> 1) & 3
+		rec := map[string]any{"packet": "publish", "qos": qos, "retain": flags&1 != 0}
+		rec["topic"] = p.str()
+		var id []byte
+		if qos > 0 {
+			id = p.next(2)
+		}
+		if *level >= 5 {
+			p.props()
+		}
+		payload := p.rest()
+		rec["size"] = len(payload)
+		rec["payload"] = diag.Text(payload)
+		p.check(rec)
+		switch qos {
+		case 1:
+			return rec, append([]byte{typePuback << 4, 2}, id...)
+		case 2:
+			return rec, append([]byte{typePubrec << 4, 2}, id...)
+		}
+		return rec, nil
+
+	case typePubrel:
+		return map[string]any{"packet": "pubrel"}, append([]byte{typePubcomp << 4, 2}, p.next(2)...)
+
+	case typeSubscribe:
+		rec := map[string]any{"packet": "subscribe"}
+		id := p.next(2)
+		if *level >= 5 {
+			p.props()
+		}
+		var topics []string
+		for p.err == nil && p.left() > 0 {
+			topics = append(topics, p.str())
+			p.byte() // options
+		}
+		rec["topics"] = topics
+		p.check(rec)
+		ack := append([]byte{}, id...)
+		if *level >= 5 {
+			ack = append(ack, 0)
+		}
+		ack = append(ack, make([]byte, len(topics))...) // granted QoS 0 for all
+		return rec, append([]byte{typeSuback << 4, byte(len(ack))}, ack...)
+
+	case typeUnsubscribe:
+		rec := map[string]any{"packet": "unsubscribe"}
+		id := p.next(2)
+		if *level >= 5 {
+			p.props()
+		}
+		var topics []string
+		for p.err == nil && p.left() > 0 {
+			topics = append(topics, p.str())
+		}
+		rec["topics"] = topics
+		ack := append([]byte{}, id...)
+		if *level >= 5 {
+			ack = append(append(ack, 0), make([]byte, len(topics))...)
+		}
+		return rec, append([]byte{typeUnsuback << 4, byte(len(ack))}, ack...)
+
+	case typePingreq:
+		return map[string]any{"packet": "ping"}, []byte{typePingresp << 4, 0}
+
+	case typeDisconnect:
+		return map[string]any{"packet": "disconnect"}, nil
+	}
+	return map[string]any{"packet": "unknown", "type": typ, "flags": flags, "body": diag.Text(body)}, nil
+}
+
+// reader reads MQTT fields. After the first error every read returns zero values.
+type reader struct {
+	b   []byte
+	err error
+}
+
+func (p *reader) left() int { return len(p.b) }
+
+func (p *reader) next(n int) []byte {
+	if p.err != nil || len(p.b) < n {
+		p.err = errors.New("packet too short")
+		return make([]byte, n)
+	}
+	v := p.b[:n]
+	p.b = p.b[n:]
+	return v
+}
+
+func (p *reader) byte() byte  { return p.next(1)[0] }
+func (p *reader) u16() uint16 { return binary.BigEndian.Uint16(p.next(2)) }
+func (p *reader) bin() []byte { return p.next(int(p.u16())) }
+func (p *reader) str() string { return string(p.bin()) }
+
+func (p *reader) rest() []byte {
+	v := p.b
+	p.b = nil
+	return v
+}
+
+// props skips MQTT 5 properties
+func (p *reader) props() {
+	n, mul := 0, 1
+	for i := 0; i < 4; i++ {
+		b := p.byte()
+		n += int(b&0x7f) * mul
+		if b&0x80 == 0 {
+			break
+		}
+		mul *= 128
+	}
+	p.next(n)
+}
+
+func (p *reader) check(rec map[string]any) {
+	if p.err != nil {
+		rec["error"] = p.err.Error()
+	}
+}

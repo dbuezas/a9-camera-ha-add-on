@@ -40,6 +40,7 @@ func main() {
 	camPort := flag.Int("port", 6123, "camera TCP and UDP port")
 	rtspAddr := flag.String("rtsp", ":8556", "RTSP address, empty to disable")
 	host := flag.String("host", "", "IP announced to the cameras (default: the IP they connected to)")
+	mqttAddr := flag.String("mqtt", ":1883", "MQTT port, only records what cameras send there, empty to disable")
 	level := flag.String("log", "", "log level: trace, debug, info, warn, error (default: add-on option or info)")
 	flag.Parse()
 
@@ -65,14 +66,21 @@ func main() {
 		lvl = zerolog.InfoLevel
 	}
 	zerolog.TimeFieldFormat = time.RFC3339Nano // the console writer shows milliseconds
-	log = zerolog.New(zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: "15:04:05.000"}).
-		Level(lvl).With().Timestamp().Logger()
+	// stdout gets the chosen level, the diagnostics file always gets debug
+	console := zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: "15:04:05.000"}
+	diagWriter := zerolog.ConsoleWriter{Out: diags, TimeFormat: "15:04:05.000", NoColor: true}
+	log = zerolog.New(zerolog.MultiLevelWriter(
+		&zerolog.FilteredLevelWriter{Writer: zerolog.LevelWriterAdapter{Writer: console}, Level: lvl},
+		&zerolog.FilteredLevelWriter{Writer: zerolog.LevelWriterAdapter{Writer: diagWriter}, Level: zerolog.DebugLevel},
+	)).Level(min(lvl, zerolog.DebugLevel)).With().Timestamp().Logger()
+	log.Info().Str("version", version).Msg("[main] start")
 
 	server = a9.NewServer()
 	server.Log = log
 	server.TCPPort = *camPort
 	server.Host = *host
 	server.OnUpdate = bus.publish
+	server.OnTrace = func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
 	server.SettingsPath = *settingsPath
 	server.LoadSettings()
 
@@ -83,6 +91,7 @@ func main() {
 	camAddr := ":" + strconv.Itoa(*camPort)
 
 	tcp, err := net.Listen("tcp", camAddr)
+	setListen("camera", camAddr, err)
 	if err != nil {
 		log.Fatal().Err(err).Msg("[main] camera tcp")
 	}
@@ -103,11 +112,14 @@ func main() {
 		go serveRTSP(ln)
 	}
 
+	serveMQTT(*mqttAddr)
+
 	mux := routes()
 
 	// Port 80 serves everything too, so old links keep working
 	if *httpAddr != "" {
 		ln, err := net.Listen("tcp", *httpAddr)
+		setListen("camera_http", *httpAddr, err)
 		if err != nil {
 			log.Fatal().Err(err).Msg("[main] camera http (port 80 used by another add-on? see the camera_http_port option)")
 		}
@@ -115,10 +127,12 @@ func main() {
 	}
 
 	ln, err := net.Listen("tcp", *uiAddr)
+	setListen("ui", *uiAddr, err)
 	if err != nil {
 		log.Fatal().Err(err).Msg("[main] ui")
 	}
-	log.Info().Str("camera_http", *httpAddr).Str("ui", *uiAddr).Int("camera", *camPort).Str("rtsp", *rtspAddr).Msg("[main] listen")
+	log.Info().Str("camera_http", *httpAddr).Str("ui", *uiAddr).Int("camera", *camPort).Str("rtsp", *rtspAddr).
+		Str("mqtt", *mqttAddr).Msg("[main] listen")
 	go discover(ln.Addr().(*net.TCPAddr).Port)
 	log.Fatal().Err(http.Serve(ln, mux)).Msg("[main] ui")
 }
@@ -135,6 +149,8 @@ func routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/devices/{uid}/command", apiCommandJSON)
 	mux.HandleFunc("POST /api/devices/{uid}/refresh", apiRefresh)
 	mux.HandleFunc("POST /api/devices/{uid}/settings", apiSettings)
+	mux.HandleFunc("GET /api/diagnostics", apiDiagnostics)
+	mux.HandleFunc("/", apiUnknown)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFileFS(w, r, web, "web/index.html")
 	})

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -329,5 +330,31 @@ func TestAPIGetDevInfo(t *testing.T) {
 	b, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	require.Equal(t, 200, res.StatusCode)
-	require.JSONEq(t, `{"code":200,"message":"OK","data":{"userInfo_state":1,"ota_url":null,"ota_version":null}}`, string(b))
+
+	// ntpTimer is the time now, the rest is fixed. The key order is that of the real cloud.
+	var body struct {
+		Data map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(b, &body))
+	require.InDelta(t, float64(time.Now().Unix()), body.Data["ntpTimer"], 5)
+	b = regexp.MustCompile(`"ntpTimer":\d+,"userInfo_state":1,"timeZone":-?\d+`).ReplaceAll(b, []byte(`"ntpTimer":0,"userInfo_state":1,"timeZone":0`))
+	require.Equal(t, `{"code":200,"message":"OK","data":{"userInfo_userId":"10000001","ota_url":null,"ota_version":null,"ntpTimer":0,"userInfo_state":1,"timeZone":0,"cloudStorage":0}}`, string(b))
+}
+
+func TestAPITrace(t *testing.T) {
+	srv := a9.NewServer()
+	var traces []map[string]any
+	srv.OnTrace = func(kind, addr string, data map[string]any) {
+		require.Equal(t, "http", kind)
+		traces = append(traces, data)
+	}
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	res, err := http.Post(ts.URL+"/app/api/ApiSysDevices/newThing?devicesCode=0800c0000001", "text/plain", strings.NewReader("hello"))
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 404, res.StatusCode)
+	require.Len(t, traces, 1)
+	require.Equal(t, "/app/api/ApiSysDevices/newThing?devicesCode=0800c0000001", traces[0]["url"])
+	require.Equal(t, "hello", traces[0]["body"])
 }
