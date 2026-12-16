@@ -1,0 +1,63 @@
+name: Test build
+
+# A test build for one issue: push a branch like issue-18-test whose a9-cam/config.yaml has a
+# version like 3.1.7-issue18.1. The images get only that tag: no "latest", no GitHub release,
+# so nobody else gets an update. The reporter adds the repository with "#issue-18-test".
+on:
+  push:
+    branches: ["issue-*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version="$(sed -n 's/^version: //p' a9-cam/config.yaml)"
+          case "$version" in
+            *-issue*) ;;
+            *) echo "a9-cam/config.yaml version ${version} has no -issueN part"; exit 1 ;;
+          esac
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+      - run: go test -skip 'TestRTSP$' -race ./... && go test -run 'TestRTSP$' .
+        working-directory: server
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, platform: linux/amd64 }
+          - { arch: aarch64, platform: linux/arm64 }
+          - { arch: armv7, platform: linux/arm/v7 }
+          - { arch: armhf, platform: linux/arm/v6 }
+          - { arch: i386, platform: linux/386 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          push: true
+          provenance: false
+          build-args: |
+            BUILD_ARCH=${{ matrix.arch }}
+            BUILD_VERSION=${{ needs.check.outputs.version }}
+          tags: ghcr.io/dbuezas/${{ matrix.arch }}-a9-cam:${{ needs.check.outputs.version }}
