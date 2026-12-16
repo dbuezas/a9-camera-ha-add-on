@@ -1,5 +1,5 @@
-name: A9 Camera
-version: 3.1.7
+name: A9 Camera (test #18)
+version: 3.1.7-issue18.1
 slug: a9-cam
 description: Local server for A9 / V720 mini cameras, no cloud
 url: https://github.com/dbuezas/a9-camera-ha-add-on
@@ -23,12 +23,14 @@ ports:
   6123/udp: 6123
   8556/tcp: 8556
   8557/tcp: 8557
+  1883/tcp: 1883
 ports_description:
   80/tcp: Cloud API for the cameras (they always call port 80)
   6123/tcp: Camera control channel
   6123/udp: Camera video and audio
   8556/tcp: RTSP (MJPEG video + PCMA audio)
   8557/tcp: Web UI, MJPEG, snapshots and the integration API
+  1883/tcp: MQTT, only records what cameras send (issue 18)
 options:
   log_level: info
   camera_http_port: 80
