@@ -1,6 +1,6 @@
-// Package mqttspy is a tiny MQTT broker that only records what clients send.
-// Newer camera firmware (2025) tries port 1883 (#18). This shows what it wants there.
-// It accepts every client, grants every subscription and sends nothing on its own.
+// Package mqttspy records what MQTT clients send. Newer camera firmware (2025) talks MQTT on
+// port 1883 (#18). Serve is a tiny broker that accepts every client, grants every
+// subscription and sends nothing on its own. Relay passes the clients on to the real broker.
 package mqttspy
 
 import (
@@ -85,30 +85,7 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
 }
 
 func readPacket(r *bufio.Reader) (byte, []byte, error) {
-	head, err := r.ReadByte()
-	if err != nil {
-		return 0, nil, err
-	}
-	n, mul := 0, 1
-	for i := 0; ; i++ {
-		b, err := r.ReadByte()
-		if err != nil {
-			return 0, nil, err
-		}
-		n += int(b&0x7f) * mul
-		if b&0x80 == 0 {
-			break
-		}
-		if i == 3 {
-			return 0, nil, errors.New("bad remaining length")
-		}
-		mul *= 128
-	}
-	if n > maxPacket {
-		return 0, nil, errors.New("packet too big")
-	}
-	body := make([]byte, n)
-	_, err = io.ReadFull(r, body)
+	head, body, _, err := readRaw(r)
 	return head, body, err
 }
 
@@ -215,6 +192,22 @@ func parse(typ, flags byte, body []byte, level *byte) (map[string]any, []byte) {
 
 	case typeDisconnect:
 		return map[string]any{"packet": "disconnect"}, nil
+
+	// packets a broker sends, seen only when relaying to the real one
+	case typeConnack:
+		return map[string]any{"packet": "connack", "body": diag.Text(body)}, nil
+	case typeSuback:
+		return map[string]any{"packet": "suback", "body": diag.Text(body)}, nil
+	case typeUnsuback:
+		return map[string]any{"packet": "unsuback"}, nil
+	case typePuback:
+		return map[string]any{"packet": "puback"}, nil
+	case typePubrec:
+		return map[string]any{"packet": "pubrec"}, nil
+	case typePubcomp:
+		return map[string]any{"packet": "pubcomp"}, nil
+	case typePingresp:
+		return map[string]any{"packet": "pong"}, nil
 	}
 	return map[string]any{"packet": "unknown", "type": typ, "flags": flags, "body": diag.Text(body)}, nil
 }

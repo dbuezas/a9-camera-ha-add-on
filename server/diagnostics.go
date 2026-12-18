@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/mqttspy"
 )
@@ -32,9 +34,9 @@ func setListen(name, addr string, err error) {
 	}
 }
 
-// serveMQTT records what cameras send on the MQTT port (#18). A busy port is not fatal:
-// the Mosquitto add-on may use it.
-func serveMQTT(addr string) {
+// serveMQTT records what cameras send on the MQTT port (#18). With upstream it passes them on
+// to that broker (relay mode). A busy port is not fatal: the Mosquitto add-on may use it.
+func serveMQTT(addr, upstream string) {
 	if addr == "" {
 		return
 	}
@@ -45,13 +47,23 @@ func serveMQTT(addr string) {
 		return
 	}
 	go func() {
-		err := mqttspy.Serve(ln, log, func(a string, rec map[string]any) { diags.Add("mqtt", a, rec) })
+		trace := func(a string, rec map[string]any) { diags.Add("mqtt", a, rec) }
+		if upstream != "" {
+			err = mqttspy.Relay(ln, upstream, cloud.Dial, log, trace)
+		} else {
+			err = mqttspy.Serve(ln, log, trace)
+		}
 		log.Warn().Err(err).Msg("[main] mqtt")
 	}()
 }
 
 // apiUnknown answers requests nothing else handles. A camera may call new paths.
 func apiUnknown(w http.ResponseWriter, r *http.Request) {
+	if host, _, _ := strings.Cut(r.Host, ":"); cloudHTTP != nil &&
+		(strings.HasSuffix(host, "naxclow.com") || strings.HasSuffix(host, "naxclow.com.cn")) {
+		cloudHTTP.ServeHTTP(w, r)
+		return
+	}
 	diags.Add("http", r.RemoteAddr, map[string]any{
 		"method": r.Method, "host": r.Host, "url": r.URL.RequestURI(), "headers": r.Header, "status": 404,
 	})

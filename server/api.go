@@ -209,6 +209,8 @@ func discover(httpPort int) {
 type addonOptions struct {
 	LogLevel       string `json:"log_level"`
 	CameraHTTPPort *int   `json:"camera_http_port"`
+	CloudRelay     bool   `json:"cloud_relay"`
+	MQTTUpstream   string `json:"mqtt_upstream"`
 }
 
 // readAddonOptions reads the add-on options. ok is false outside of the add-on.

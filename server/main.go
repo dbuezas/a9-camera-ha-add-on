@@ -19,6 +19,7 @@ import (
 	"github.com/AlexxIT/go2rtc/pkg/magic"
 	"github.com/AlexxIT/go2rtc/pkg/mjpeg"
 	"github.com/AlexxIT/go2rtc/pkg/rtsp"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/hub"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
 	"github.com/rs/zerolog"
@@ -31,6 +32,8 @@ var (
 	log     zerolog.Logger
 	server  *a9.Server
 	streams *hub.Hub
+
+	cloudHTTP *cloud.HTTP // relay mode (#18): camera API requests go to the real cloud
 )
 
 func main() {
@@ -41,6 +44,8 @@ func main() {
 	rtspAddr := flag.String("rtsp", ":8556", "RTSP address, empty to disable")
 	host := flag.String("host", "", "IP announced to the cameras (default: the IP they connected to)")
 	mqttAddr := flag.String("mqtt", ":1883", "MQTT port, only records what cameras send there, empty to disable")
+	relay := flag.Bool("relay", false, "pass camera HTTP and MQTT on to the real Naxclow cloud and record both sides (#18)")
+	mqttUpstream := flag.String("mqtt-upstream", "v720.p2p.naxclow.com:1883", "real MQTT broker for -relay")
 	level := flag.String("log", "", "log level: trace, debug, info, warn, error (default: add-on option or info)")
 	flag.Parse()
 
@@ -56,6 +61,12 @@ func main() {
 			if *opts.CameraHTTPPort > 0 {
 				*httpAddr = ":" + strconv.Itoa(*opts.CameraHTTPPort)
 			}
+		}
+		if !set["relay"] {
+			*relay = opts.CloudRelay
+		}
+		if !set["mqtt-upstream"] && opts.MQTTUpstream != "" {
+			*mqttUpstream = opts.MQTTUpstream
 		}
 		if *settingsPath == "" {
 			*settingsPath = "/data/settings.json"
@@ -112,7 +123,16 @@ func main() {
 		go serveRTSP(ln)
 	}
 
-	serveMQTT(*mqttAddr)
+	upstream := ""
+	if *relay {
+		upstream = *mqttUpstream
+		cloudHTTP = &cloud.HTTP{Dial: cloud.Dial, Log: log, Trace: func(kind, addr string, data map[string]any) {
+			diags.Add(kind, addr, data)
+		}}
+		log.Warn().Str("mqtt_upstream", upstream).
+			Msg("[main] relay mode: cameras talk to the real Naxclow cloud through this server, no local video")
+	}
+	serveMQTT(*mqttAddr, upstream)
 
 	mux := routes()
 
@@ -139,7 +159,13 @@ func main() {
 
 func routes() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+a9.APIPrefix, server.HandleAPI)
+	mux.HandleFunc("POST "+a9.APIPrefix, func(w http.ResponseWriter, r *http.Request) {
+		if cloudHTTP != nil {
+			cloudHTTP.ServeHTTP(w, r)
+			return
+		}
+		server.HandleAPI(w, r)
+	})
 	mux.HandleFunc("GET /dev/list", apiList)
 	mux.HandleFunc("GET /dev/{uid}/live", apiMJPEG)
 	mux.HandleFunc("GET /dev/{uid}/snapshot", apiSnapshot)
