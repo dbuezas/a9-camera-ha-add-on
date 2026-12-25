@@ -3,6 +3,7 @@ package a9
 import (
 	"errors"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -36,6 +37,10 @@ type Server struct {
 	// OnTrace, if set, gets what a camera sends before it is registered: HTTP API requests
 	// and the first TCP packet. For diagnostics. It must not block.
 	OnTrace func(kind, addr string, data map[string]any)
+
+	// ForwardAlert, if set, passes an alert on to the real cloud and returns its answer
+	// (alerttest.go)
+	ForwardAlert func(r *http.Request, body []byte) (status int, response []byte, err error)
 
 	mu      sync.Mutex
 	devices map[string]*Device // by UID

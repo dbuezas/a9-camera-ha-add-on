@@ -46,6 +46,7 @@ func main() {
 	host := flag.String("host", "", "IP announced to the cameras (default: the IP they connected to)")
 	mqttAddr := flag.String("mqtt", ":1883", "MQTT port: newer cameras need a broker there, empty to disable")
 	relay := flag.Bool("relay", false, "pass camera HTTP and MQTT on to the real Naxclow cloud and record both sides (#18)")
+	forwardAlerts := flag.Bool("forward-alerts", false, "pass only camera alerts on to the real Naxclow cloud and give the camera its answer (#19)")
 	mqttForward := flag.String("mqtt-forward", "", "broker for MQTT clients that are not cameras, ex: 127.0.0.1:1885 (#19)")
 	mqttUpstream := flag.String("mqtt-upstream", "v720.p2p.naxclow.com:1883", "real MQTT broker for -relay")
 	level := flag.String("log", "", "log level: trace, debug, info, warn, error (default: add-on option or info)")
@@ -66,6 +67,9 @@ func main() {
 		}
 		if !set["relay"] {
 			*relay = opts.CloudRelay
+		}
+		if !set["forward-alerts"] {
+			*forwardAlerts = opts.ForwardAlerts
 		}
 		if !set["mqtt-forward"] && opts.MQTTForward != "" {
 			*mqttForward = opts.MQTTForward
@@ -126,6 +130,11 @@ func main() {
 			log.Fatal().Err(err).Msg("[main] rtsp")
 		}
 		go serveRTSP(ln)
+	}
+
+	if *forwardAlerts {
+		server.ForwardAlert = (&cloud.HTTP{Dial: cloud.Dial}).Forward
+		log.Warn().Msg("[main] forward_alerts: camera alerts go to the real Naxclow cloud, the rest stays local")
 	}
 
 	upstream := ""

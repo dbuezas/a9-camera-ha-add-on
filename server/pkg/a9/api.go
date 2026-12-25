@@ -19,6 +19,7 @@ const APIPrefix = "/app/api/"
 func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	var data any
 	status := 200
+	var raw []byte // the whole answer, when it comes from the real cloud
 	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
 	s.cam(r.URL.Query().Get("devicesCode"))
 
@@ -73,8 +74,8 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	case "ApiAlertRecord/a9SendAlertV3":
 		// firmware 2026 (#19) reports alerts, probably motion. The answer is a guess.
 		uid := s.alert(r, reqBody)
-		reply := s.nextAlertReply(uid)
-		data, status = reply.data, reply.status
+		reply := s.alertReplyFor(r, reqBody, uid)
+		data, status, raw = reply.data, reply.status, reply.raw
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).
 			Str("query", r.URL.RawQuery).Str("body", string(reqBody)).Str("reply", reply.name).Msg("[a9] alert")
 
@@ -85,31 +86,35 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if status != 200 {
+	if raw == nil && status != 200 {
 		s.traceHTTP(r, reqBody, status, nil)
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
 
 	body, _ := json.Marshal(Obj{{"code", 200}, {"message", "OK"}, {"data", data}})
-	s.traceHTTP(r, reqBody, 200, body)
+	if raw != nil {
+		body = raw
+	}
+	s.traceHTTP(r, reqBody, status, body)
 
 	// The real server is nginx in front of Java and answers "HTTP/1.1 200 " without "OK".
 	// Write the same bytes, the camera firmware is the only client.
 	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
 		_, _ = w.Write(body)
 		return
 	}
 	defer conn.Close()
-	_, _ = fmt.Fprintf(rw, "HTTP/1.1 200 \r\n"+
+	_, _ = fmt.Fprintf(rw, "HTTP/1.1 %d \r\n"+
 		"Server: nginx/1.14.0 (Ubuntu)\r\n"+
 		"Date: %s\r\n"+
 		"Content-Type: application/json\r\n"+
 		"Content-Length: %d\r\n"+
 		"Connection: close\r\n\r\n%s",
-		time.Now().UTC().Format(http.TimeFormat), len(body), body)
+		status, time.Now().UTC().Format(http.TimeFormat), len(body), body)
 	_ = rw.Flush()
 }
 

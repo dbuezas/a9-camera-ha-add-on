@@ -410,6 +410,33 @@ func TestAlertFormBody(t *testing.T) {
 	require.True(t, srv.Known("080c0e0847F1"))
 }
 
+// The camera gets the bytes and status of the real cloud, or a local answer when it fails
+func TestForwardAlert(t *testing.T) {
+	srv := a9.NewServer()
+	var fail error
+	srv.ForwardAlert = func(_ *http.Request, body []byte) (int, []byte, error) {
+		require.Equal(t, "devicesCode=080c0e0847F1", string(body))
+		return 500, []byte(`{"code":7}`), fail
+	}
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	post := func() (int, string) {
+		res, err := http.Post(ts.URL+"/app/api/ApiAlertRecord/a9SendAlertV3", "", strings.NewReader("devicesCode=080c0e0847F1"))
+		require.NoError(t, err)
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	status, body := post()
+	require.Equal(t, 500, status)
+	require.Equal(t, `{"code":7}`, body)
+
+	fail = io.ErrUnexpectedEOF
+	status, body = post()
+	require.Equal(t, 200, status)
+	require.Equal(t, `{"code":200,"message":"OK","data":{}}`, body)
+}
+
 // An alert without a UID belongs to the connected camera with that IP
 func TestAlertByIP(t *testing.T) {
 	srv, addr := startServer(t)

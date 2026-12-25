@@ -55,6 +55,32 @@ func TestHTTPRelay(t *testing.T) {
 	require.Equal(t, true, recs[0]["relay"])
 }
 
+func TestForward(t *testing.T) {
+	var gotHost, gotBody, gotVersion, dialed string
+	real := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotHost, gotBody, gotVersion = r.Host, string(b), r.Header.Get("version")
+		w.WriteHeader(401)
+		_, _ = w.Write([]byte("no"))
+	}))
+	defer real.Close()
+	h := &HTTP{Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed = addr
+		var d net.Dialer
+		return d.DialContext(ctx, network, real.Listener.Addr().String())
+	}}
+	r := httptest.NewRequest("POST", "http://192.168.1.1/app/api/ApiAlertRecord/a9SendAlertV3", nil)
+	r.Header.Set("version", "202603171457")
+	status, res, err := h.Forward(r, []byte("devicesCode=x"))
+	require.NoError(t, err)
+	require.Equal(t, 401, status)
+	require.Equal(t, "no", string(res))
+	require.Equal(t, "v720.naxclow.com:80", dialed)
+	require.Equal(t, "v720.naxclow.com", gotHost)
+	require.Equal(t, "devicesCode=x", gotBody)
+	require.Equal(t, "202603171457", gotVersion)
+}
+
 func TestDialRefusesThisMachine(t *testing.T) {
 	_, err := Dial(context.Background(), "tcp", "127.0.0.1:1883")
 	require.ErrorContains(t, err, "this machine")

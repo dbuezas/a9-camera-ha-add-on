@@ -130,6 +130,21 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = rw.Flush()
 }
 
+// alertTimeout is short: the camera waits for the answer
+const alertTimeout = 8 * time.Second
+
+// Forward passes one camera request on to DefaultHost and returns the answer (#19). The Host the
+// client sent is not used, so this cannot reach other servers.
+func (h *HTTP) Forward(r *http.Request, body []byte) (int, []byte, error) {
+	ctx, cancel := context.WithTimeout(r.Context(), alertTimeout)
+	defer cancel()
+	status, _, res, err := h.forward(r.WithContext(ctx), "http://"+DefaultHost+r.URL.RequestURI(), body)
+	if res == nil {
+		res = []byte{}
+	}
+	return status, res, err
+}
+
 func (h *HTTP) forward(r *http.Request, url string, body []byte) (int, http.Header, []byte, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()

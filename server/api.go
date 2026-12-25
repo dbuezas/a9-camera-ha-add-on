@@ -218,6 +218,7 @@ type addonOptions struct {
 	LogLevel       string `json:"log_level"`
 	CameraHTTPPort *int   `json:"camera_http_port"`
 	CloudRelay     bool   `json:"cloud_relay"`
+	ForwardAlerts  bool   `json:"forward_alerts"`
 	MQTTUpstream   string `json:"mqtt_upstream"`
 	MQTTForward    string `json:"mqtt_forward"`
 }
