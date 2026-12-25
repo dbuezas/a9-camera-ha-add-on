@@ -398,6 +398,18 @@ func TestMQTTInfo(t *testing.T) {
 	require.EqualValues(t, 55, dev.Info()["devPower"], "other topics are ignored")
 }
 
+// Firmware 202603171457 sends the UID in a form body (#19)
+func TestAlertFormBody(t *testing.T) {
+	srv := a9.NewServer()
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	res, err := http.Post(ts.URL+"/app/api/ApiAlertRecord/a9SendAlertV3", "application/x-www-form-urlencoded",
+		strings.NewReader("devicesCode=080c0e0847F1&random=ABCDEF&token=0123456789"))
+	require.NoError(t, err)
+	res.Body.Close()
+	require.True(t, srv.Known("080c0e0847F1"))
+}
+
 // An alert without a UID belongs to the connected camera with that IP
 func TestAlertByIP(t *testing.T) {
 	srv, addr := startServer(t)

@@ -26,11 +26,26 @@ func TestRedactString(t *testing.T) {
 		`got \"pwd\":\"hunter2\"`: `got \"pwd\":\"***\"`,
 		// a Go map printed in a log line (#19: a debug line showed the MQTT password)
 		`[mqtt] map[client_id:080c0e0847F1 password:"d07894d2a9" protocol:MQTT username:080c0e0847F1 will_payload:{"token":"abc"}]`: `[mqtt] map[client_id:080c0e****F1 password:*** protocol:MQTT username:*** will_payload:{"token":"***"}]`,
+		// a password with quotes in it (#19: only the first quote was hidden)
+		`packet={"level":4,"password":"\"d0aaaaaaa9\"","protocol":"MQTT"}`: `packet={"level":4,"password":"***","protocol":"MQTT"}`,
+		`x {\"pwd\":\"\\\"hunter2\\\"\",\"n\":1}`:                       `x {\"pwd\":\"***\",\"n\":1}`,
+		`cut {"token":"abc`: `cut {"token":"***"`,
+		// the body of an alert (#19)
+		"[a9] alert body=devicesCode=080c0e0847F1&random=ABCDEF&token=0123456789 query=": "[a9] alert body=devicesCode=080c0e****F1&random=***&token=*** query=",
 		// JSON text is redacted by key
 		`{"ssid":"MyHome","pwd":"hunter2","uid":"0800c0007889","host":"8.8.8.8"}`: `{"host":"<public-ip>","pwd":"***","ssid":"***","uid":"0800c0****89"}`,
 	} {
 		require.Equal(t, want, RedactString(in), in)
 	}
+}
+
+func TestWriter(t *testing.T) {
+	var b strings.Builder
+	in := "alert \x1b[36mbody=\x1b[0mdevicesCode=080c0e0847F1&random=ABCDEF&token=0123456789 addr=192.168.1.21\n"
+	n, err := Writer{&b}.Write([]byte(in))
+	require.NoError(t, err)
+	require.Equal(t, len(in), n)
+	require.Equal(t, "alert \x1b[36mbody=\x1b[0mdevicesCode=080c0e0847F1&random=***&token=*** addr=192.168.1.21\n", b.String())
 }
 
 func TestRedactStructure(t *testing.T) {

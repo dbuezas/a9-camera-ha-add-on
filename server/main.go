@@ -20,6 +20,7 @@ import (
 	"github.com/AlexxIT/go2rtc/pkg/mjpeg"
 	"github.com/AlexxIT/go2rtc/pkg/rtsp"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/hub"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
 	"github.com/rs/zerolog"
@@ -82,7 +83,7 @@ func main() {
 	}
 	zerolog.TimeFieldFormat = time.RFC3339Nano // the console writer shows milliseconds
 	// stdout gets the chosen level, the diagnostics file always gets debug
-	console := zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: "15:04:05.000"}
+	console := zerolog.ConsoleWriter{Out: diag.Writer{W: os.Stdout}, TimeFormat: "15:04:05.000"}
 	diagWriter := zerolog.ConsoleWriter{Out: diags, TimeFormat: "15:04:05.000", NoColor: true}
 	log = zerolog.New(zerolog.MultiLevelWriter(
 		&zerolog.FilteredLevelWriter{Writer: zerolog.LevelWriterAdapter{Writer: console}, Level: lvl},

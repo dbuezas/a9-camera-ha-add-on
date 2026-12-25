@@ -3,6 +3,7 @@ package a9
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net"
 	"slices"
@@ -330,10 +331,12 @@ func (d *Device) runSession(s *session) {
 
 func (d *Device) readTCP() error {
 	for {
-		_ = d.conn.SetReadDeadline(time.Now().Add(tcpTimeout))
+		start := time.Now()
+		_ = d.conn.SetReadDeadline(start.Add(tcpTimeout))
 		pkt, err := ReadPacket(d.conn)
 		if err != nil {
-			return err
+			// a camera that restarts goes silent first, the error comes later
+			return fmt.Errorf("%w (last packet %.1fs ago)", err, time.Since(start).Seconds())
 		}
 
 		switch pkt.Cmd {

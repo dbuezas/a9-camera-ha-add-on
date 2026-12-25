@@ -1,10 +1,12 @@
 package a9
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"net"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -76,10 +78,12 @@ func (s *Server) HandleMQTT(topic string, payload []byte) {
 	}
 }
 
-// alert records an alert of a camera. The UID comes from the query, else from the IP of a
-// connected camera. It returns the UID, "" when unknown.
-func (s *Server) alert(r *http.Request) string {
-	uid := r.URL.Query().Get("devicesCode")
+// alert records an alert of a camera. The UID comes from the form in the body (firmware
+// 202603171457) or the query, else from the IP of a connected camera. It returns the UID,
+// "" when unknown.
+func (s *Server) alert(r *http.Request, body []byte) string {
+	form, _ := url.ParseQuery(string(body))
+	uid := cmp.Or(form.Get("devicesCode"), r.URL.Query().Get("devicesCode"))
 	if uid == "" {
 		ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 		for _, d := range s.Devices() {

@@ -70,7 +70,7 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 
 	case "ApiAlertRecord/a9SendAlertV3":
 		// firmware 2026 (#19) reports alerts, probably motion. The answer is a guess.
-		uid := s.alert(r)
+		uid := s.alert(r, reqBody)
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).
 			Str("query", r.URL.RawQuery).Str("body", string(reqBody)).Msg("[a9] alert")
 
