@@ -19,7 +19,7 @@ const APIPrefix = "/app/api/"
 func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	var data any
 	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
-	s.markSeen(r.URL.Query().Get("devicesCode"))
+	s.cam(r.URL.Query().Get("devicesCode"))
 
 	switch strings.TrimPrefix(r.URL.Path, APIPrefix) {
 	case "ApiSysDevicesBatch/registerDevices":
@@ -70,7 +70,8 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 
 	case "ApiAlertRecord/a9SendAlertV3":
 		// firmware 2026 (#19) reports alerts, probably motion. The answer is a guess.
-		s.Log.Info().Str("uid", r.URL.Query().Get("devicesCode")).Str("addr", r.RemoteAddr).
+		uid := s.alert(r)
+		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).
 			Str("query", r.URL.RawQuery).Str("body", string(reqBody)).Msg("[a9] alert")
 
 	default:

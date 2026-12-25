@@ -42,7 +42,7 @@ type Server struct {
 	udp     *net.UDPConn
 	udpDevs map[string]*Device // by UDP address
 	devInfo map[string]int     // getDevInfo requests since the last getA9ConfCheck, by UID
-	seen    map[string]bool    // UIDs that called the cloud API
+	cams    map[string]*camState // what cameras report outside their TCP connection, by UID
 }
 
 func NewServer() *Server {
@@ -60,19 +60,7 @@ func NewServer() *Server {
 func (s *Server) Known(uid string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.seen[uid] || s.devices[uid] != nil
-}
-
-func (s *Server) markSeen(uid string) {
-	if uid == "" {
-		return
-	}
-	s.mu.Lock()
-	if s.seen == nil {
-		s.seen = map[string]bool{}
-	}
-	s.seen[uid] = true
-	s.mu.Unlock()
+	return s.cams[uid] != nil || s.devices[uid] != nil
 }
 
 // Get returns a connected device or nil

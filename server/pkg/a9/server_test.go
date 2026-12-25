@@ -373,3 +373,45 @@ func TestAPIAlert(t *testing.T) {
 	require.Equal(t, `{"code":200,"message":"OK","data":null}`, string(b))
 	require.True(t, srv.Known("080c0e0847F1"))
 }
+
+// Newer firmware publishes its state by MQTT (#19). It joins the TCP base info, newest wins,
+// and its secrets are dropped.
+func TestMQTTInfo(t *testing.T) {
+	srv, addr := startServer(t)
+	cam, err := fakecam.Dial(addr, "0800c0035826")
+	require.NoError(t, err)
+	defer cam.Close()
+	dev := waitDevice(t, srv, "0800c0035826")
+	require.Eventually(t, func() bool { return dev.Info()["version"] != nil }, 2*time.Second, 10*time.Millisecond)
+	require.EqualValues(t, 100, dev.Info()["devPower"])
+
+	srv.HandleMQTT(a9.MQTTInfoTopic, []byte(`{"devPower":55,"pirGrade":2,"devicesCode":"0800c0035826","token":"abc","random":"XYZ"}`))
+	info := dev.Info()
+	require.EqualValues(t, 55, info["devPower"])
+	require.EqualValues(t, 2, info["pirGrade"])
+	require.Equal(t, "202302031142", info["version"])
+	require.NotContains(t, info, "token")
+	require.NotContains(t, info, "random")
+	require.NotContains(t, info, "devicesCode")
+
+	srv.HandleMQTT("Naxclow/P2P/Users/Device/Status", []byte(`{"devicesCode":"0800c0035826","devPower":1}`))
+	require.EqualValues(t, 55, dev.Info()["devPower"], "other topics are ignored")
+}
+
+// An alert without a UID belongs to the connected camera with that IP
+func TestAlertByIP(t *testing.T) {
+	srv, addr := startServer(t)
+	cam, err := fakecam.Dial(addr, "0800c0035826")
+	require.NoError(t, err)
+	defer cam.Close()
+	dev := waitDevice(t, srv, "0800c0035826")
+	require.True(t, dev.LastAlert().IsZero())
+
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	res, err := http.Post(ts.URL+"/app/api/ApiAlertRecord/a9SendAlertV3", "application/json", strings.NewReader(`{"type":1}`))
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	require.WithinDuration(t, time.Now(), dev.LastAlert(), 2*time.Second)
+}

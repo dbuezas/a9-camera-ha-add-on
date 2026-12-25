@@ -65,6 +65,7 @@ For each camera, a device with:
 | Battery | Battery level |
 | WiFi network / SD card | The WiFi the camera uses, and the SD card state |
 | Streaming | On while somebody watches |
+| Motion | On for 30 s after each alert of the camera. Only newer firmware (2026) sends alerts |
 | Reboot | Restarts the camera |
 
 The camera only sends video while somebody watches, so it saves battery. Dashboard pictures reuse

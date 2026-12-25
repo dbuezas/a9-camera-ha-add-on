@@ -32,7 +32,7 @@ func TestSpy(t *testing.T) {
 		mu.Lock()
 		recs = append(recs, rec)
 		mu.Unlock()
-	}, Forward{})
+	}, Options{})
 
 	c, err := net.Dial("tcp", ln.Addr().String())
 	require.NoError(t, err)

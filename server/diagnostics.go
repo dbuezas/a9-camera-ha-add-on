@@ -52,9 +52,11 @@ func serveMQTT(addr, upstream, forward string) {
 		if upstream != "" {
 			err = mqttspy.Relay(ln, upstream, cloud.Dial, log, trace)
 		} else {
-			err = mqttspy.Serve(ln, log, trace, mqttspy.Forward{Addr: forward, IsCamera: func(id, _ string) bool {
-				return server.Known(id)
-			}})
+			err = mqttspy.Serve(ln, log, trace, mqttspy.Options{
+				Forward:   forward,
+				IsCamera:  func(id, _ string) bool { return server.Known(id) },
+				OnPublish: server.HandleMQTT,
+			})
 		}
 		log.Warn().Err(err).Msg("[main] mqtt")
 	}()

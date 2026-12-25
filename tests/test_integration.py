@@ -85,6 +85,33 @@ async def test_entities_and_switch(hass: HomeAssistant, addon: int) -> None:
     await hass.config_entries.async_unload(entry.entry_id)
 
 
+async def test_motion_alert(hass: HomeAssistant, addon: int, freezer) -> None:
+    """Newer firmware calls a9SendAlertV3 (#19). Motion turns on, and off after the hold time."""
+    from datetime import timedelta
+    import urllib.request
+
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    from homeassistant.util import dt as dt_util
+
+    from custom_components.a9_cam.binary_sensor import MOTION_HOLD
+
+    entry = await _setup(hass, addon)
+    motion = _entity(hass, "binary_sensor", "motion")
+    await _until(hass, lambda: hass.states.get(motion).state == STATE_OFF)
+
+    url = f"http://127.0.0.1:{addon}/app/api/ApiAlertRecord/a9SendAlertV3?devicesCode={UID}"
+    req = urllib.request.Request(url, data=b"{}", method="POST")
+    await hass.async_add_executor_job(lambda: urllib.request.urlopen(req, timeout=5).read())
+    await _until(hass, lambda: hass.states.get(motion).state == STATE_ON)
+
+    freezer.tick(MOTION_HOLD + timedelta(seconds=1))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert hass.states.get(motion).state == STATE_OFF
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
 async def test_camera_image(hass: HomeAssistant, addon: int) -> None:
     from homeassistant.components.camera import async_get_image
 

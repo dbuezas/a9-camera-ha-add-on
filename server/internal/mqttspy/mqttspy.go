@@ -6,6 +6,7 @@ package mqttspy
 import (
 	"bufio"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -39,24 +40,27 @@ const (
 // Trace gets one record for each packet a client sends
 type Trace func(addr string, data map[string]any)
 
-// Forward sends the MQTT clients that are not cameras to another broker (#19): the add-on
-// takes port 1883, and the Mosquitto add-on moves to another port.
-type Forward struct {
-	Addr     string // host:port of the other broker, empty: no forwarding
+// Options of Serve
+type Options struct {
+	// Forward sends the MQTT clients that are not cameras to this broker (#19): the add-on
+	// takes port 1883, and the Mosquitto add-on moves to another port. Empty: no forwarding.
+	Forward  string
 	IsCamera func(clientID, willTopic string) bool
+	// OnPublish gets each message a camera publishes
+	OnPublish func(topic string, payload []byte)
 }
 
-func Serve(ln net.Listener, log zerolog.Logger, trace Trace, fwd Forward) error {
+func Serve(ln net.Listener, log zerolog.Logger, trace Trace, opt Options) error {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		go handle(conn, log, trace, fwd)
+		go handle(conn, log, trace, opt)
 	}
 }
 
-func handle(conn net.Conn, log zerolog.Logger, trace Trace, fwd Forward) {
+func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 	defer conn.Close()
 	addr := conn.RemoteAddr().String()
 	log = log.With().Str("addr", addr).Logger()
@@ -78,11 +82,11 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, fwd Forward) {
 		rec, reply := parse(typ, flags, body, &level)
 		if first {
 			first = false
-			if fwd.Addr != "" && typ == typeConnect && !isCamera(fwd, rec) {
+			if opt.Forward != "" && typ == typeConnect && !isCamera(opt, rec) {
 				// not a camera: its packets are not recorded, they may hold private data
-				log.Debug().Interface("client_id", rec["client_id"]).Str("to", fwd.Addr).Msg("[mqtt] forwarding client")
+				log.Debug().Interface("client_id", rec["client_id"]).Str("to", opt.Forward).Msg("[mqtt] forwarding client")
 				_ = conn.SetReadDeadline(time.Time{})
-				forward(conn, r, raw, fwd.Addr, log)
+				forward(conn, r, raw, opt.Forward, log)
 				return
 			}
 			log.Info().Msg("[mqtt] client connected")
@@ -95,7 +99,14 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, fwd Forward) {
 		}
 		ev.Interface("packet", rec["packet"]).Interface("topic", rec["topic"]).
 			Interface("client_id", rec["client_id"]).Msg("[mqtt]")
-		log.Debug().Msgf("[mqtt] %v", rec)
+		if b, err := json.Marshal(rec); err == nil {
+			log.Debug().RawJSON("packet", b).Msg("[mqtt] packet") // JSON, so the diagnostics file can hide secrets
+		}
+		if typ == typePublish && opt.OnPublish != nil {
+			if p, ok := publishPayload(flags, body, level); ok {
+				opt.OnPublish(rec["topic"].(string), p)
+			}
+		}
 		if reply != nil {
 			if _, err = conn.Write(reply); err != nil {
 				return
@@ -107,13 +118,27 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, fwd Forward) {
 	}
 }
 
-func isCamera(fwd Forward, rec map[string]any) bool {
+// publishPayload returns the payload of a PUBLISH body, as it is
+func publishPayload(flags byte, body []byte, level byte) ([]byte, bool) {
+	p := &reader{b: body}
+	p.str() // topic
+	if (flags>>1)&3 > 0 {
+		p.next(2)
+	}
+	if level >= 5 {
+		p.props()
+	}
+	payload := p.rest()
+	return payload, p.err == nil
+}
+
+func isCamera(opt Options, rec map[string]any) bool {
 	id, _ := rec["client_id"].(string)
 	will, _ := rec["will_topic"].(string)
 	if strings.HasPrefix(will, "Naxclow/") {
 		return true
 	}
-	return fwd.IsCamera != nil && fwd.IsCamera(id, will)
+	return opt.IsCamera != nil && opt.IsCamera(id, will)
 }
 
 // forward passes a client on to the other broker, as it is. connect is the CONNECT packet
