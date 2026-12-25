@@ -211,6 +211,7 @@ type addonOptions struct {
 	CameraHTTPPort *int   `json:"camera_http_port"`
 	CloudRelay     bool   `json:"cloud_relay"`
 	MQTTUpstream   string `json:"mqtt_upstream"`
+	MQTTForward    string `json:"mqtt_forward"`
 }
 
 // readAddonOptions reads the add-on options. ok is false outside of the add-on.

@@ -358,3 +358,18 @@ func TestAPITrace(t *testing.T) {
 	require.Equal(t, "/app/api/ApiSysDevices/newThing?devicesCode=0800c0000001", traces[0]["url"])
 	require.Equal(t, "hello", traces[0]["body"])
 }
+
+// Firmware 202603171457 (#19) sends alerts. They get an OK, and the UID becomes known.
+func TestAPIAlert(t *testing.T) {
+	srv := a9.NewServer()
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	require.False(t, srv.Known("080c0e0847F1"))
+	res, err := http.Post(ts.URL+"/app/api/ApiAlertRecord/a9SendAlertV3?devicesCode=080c0e0847F1", "", nil)
+	require.NoError(t, err)
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	require.Equal(t, `{"code":200,"message":"OK","data":null}`, string(b))
+	require.True(t, srv.Known("080c0e0847F1"))
+}

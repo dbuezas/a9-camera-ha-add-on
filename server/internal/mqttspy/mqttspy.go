@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
@@ -38,28 +39,34 @@ const (
 // Trace gets one record for each packet a client sends
 type Trace func(addr string, data map[string]any)
 
-func Serve(ln net.Listener, log zerolog.Logger, trace Trace) error {
+// Forward sends the MQTT clients that are not cameras to another broker (#19): the add-on
+// takes port 1883, and the Mosquitto add-on moves to another port.
+type Forward struct {
+	Addr     string // host:port of the other broker, empty: no forwarding
+	IsCamera func(clientID, willTopic string) bool
+}
+
+func Serve(ln net.Listener, log zerolog.Logger, trace Trace, fwd Forward) error {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		go handle(conn, log, trace)
+		go handle(conn, log, trace, fwd)
 	}
 }
 
-func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
+func handle(conn net.Conn, log zerolog.Logger, trace Trace, fwd Forward) {
 	defer conn.Close()
 	addr := conn.RemoteAddr().String()
 	log = log.With().Str("addr", addr).Logger()
-	log.Info().Msg("[mqtt] client connected")
-	trace(addr, map[string]any{"packet": "tcp-open"})
 
 	r := bufio.NewReader(conn)
 	level := byte(4) // MQTT 3.1.1 until CONNECT says otherwise
+	first := true
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Minute))
-		head, body, err := readPacket(r)
+		head, body, raw, err := readRaw(r)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				trace(addr, map[string]any{"packet": "error", "error": err.Error()})
@@ -69,8 +76,24 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
 		}
 		typ, flags := head>>4, head&0x0f
 		rec, reply := parse(typ, flags, body, &level)
+		if first {
+			first = false
+			if fwd.Addr != "" && typ == typeConnect && !isCamera(fwd, rec) {
+				// not a camera: its packets are not recorded, they may hold private data
+				log.Debug().Interface("client_id", rec["client_id"]).Str("to", fwd.Addr).Msg("[mqtt] forwarding client")
+				_ = conn.SetReadDeadline(time.Time{})
+				forward(conn, r, raw, fwd.Addr, log)
+				return
+			}
+			log.Info().Msg("[mqtt] client connected")
+			trace(addr, map[string]any{"packet": "tcp-open"})
+		}
 		trace(addr, rec)
-		log.Info().Interface("packet", rec["packet"]).Interface("topic", rec["topic"]).
+		ev := log.Info()
+		if typ == typePingreq {
+			ev = log.Debug() // every few seconds
+		}
+		ev.Interface("packet", rec["packet"]).Interface("topic", rec["topic"]).
 			Interface("client_id", rec["client_id"]).Msg("[mqtt]")
 		log.Debug().Msgf("[mqtt] %v", rec)
 		if reply != nil {
@@ -84,9 +107,31 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
 	}
 }
 
-func readPacket(r *bufio.Reader) (byte, []byte, error) {
-	head, body, _, err := readRaw(r)
-	return head, body, err
+func isCamera(fwd Forward, rec map[string]any) bool {
+	id, _ := rec["client_id"].(string)
+	will, _ := rec["will_topic"].(string)
+	if strings.HasPrefix(will, "Naxclow/") {
+		return true
+	}
+	return fwd.IsCamera != nil && fwd.IsCamera(id, will)
+}
+
+// forward passes a client on to the other broker, as it is. connect is the CONNECT packet
+// already read, r holds what came after it.
+func forward(conn net.Conn, r *bufio.Reader, connect []byte, to string, log zerolog.Logger) {
+	up, err := net.DialTimeout("tcp", to, 5*time.Second)
+	if err != nil {
+		log.Warn().Err(err).Str("to", to).Msg("[mqtt] cannot reach the broker for non-camera clients")
+		return
+	}
+	defer up.Close()
+	if _, err = up.Write(connect); err != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, r); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(conn, up); done <- struct{}{} }()
+	<-done // one side is gone: the defers close both
 }
 
 // parse describes one packet and makes the answer of a broker that accepts everything

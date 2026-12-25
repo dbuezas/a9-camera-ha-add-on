@@ -35,15 +35,16 @@ func setListen(name, addr string, err error) {
 }
 
 // serveMQTT records what cameras send on the MQTT port (#18). With upstream it passes them on
-// to that broker (relay mode). A busy port is not fatal: the Mosquitto add-on may use it.
-func serveMQTT(addr, upstream string) {
+// to that broker (relay mode). With forward, clients that are not cameras go to that broker
+// (#19). A busy port is not fatal: the Mosquitto add-on may use it.
+func serveMQTT(addr, upstream, forward string) {
 	if addr == "" {
 		return
 	}
 	ln, err := net.Listen("tcp", addr)
 	setListen("mqtt", addr, err)
 	if err != nil {
-		log.Warn().Err(err).Msg("[main] mqtt: port busy, not recording MQTT (stop the Mosquitto add-on while testing)")
+		log.Warn().Err(err).Msg("[main] mqtt: port busy, cameras with newer firmware need it (see mqtt_forward in the docs)")
 		return
 	}
 	go func() {
@@ -51,7 +52,9 @@ func serveMQTT(addr, upstream string) {
 		if upstream != "" {
 			err = mqttspy.Relay(ln, upstream, cloud.Dial, log, trace)
 		} else {
-			err = mqttspy.Serve(ln, log, trace)
+			err = mqttspy.Serve(ln, log, trace, mqttspy.Forward{Addr: forward, IsCamera: func(id, _ string) bool {
+				return server.Known(id)
+			}})
 		}
 		log.Warn().Err(err).Msg("[main] mqtt")
 	}()
