@@ -32,6 +32,8 @@ var (
 	// "pwd":"x" or \"pwd\":12 inside a log line
 	reJSONKey = regexp.MustCompile(`(?i)(\\?"[a-z_]*(?:token|random|pwd|pass|secret|sign|ssid|auth|key|userid|user_id|username|wifi)[a-z_]*\\?"\s*:\s*)(\\?"[^"\\]*|-?\d+)`)
 	reQuery   = regexp.MustCompile(`(?i)\b([a-z_]*(?:token|random|pwd|pass|secret|sign|ssid|auth|key)[a-z_]*)=([^&\s"',;]+)`)
+	// password:"x" or token:x, as fmt prints a Go map
+	reField = regexp.MustCompile(`(?i)\b([a-z_]*(?:token|random|pwd|pass|secret|sign|ssid|auth|username|wifi)[a-z_]*):(\\?"[^"\\]*\\?"|[^\s\]]+)`)
 	reIPv4  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	reIPv6  = regexp.MustCompile(`[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}`)
 	reMAC   = regexp.MustCompile(`\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b`)
@@ -97,6 +99,7 @@ func RedactString(s string) string {
 		return sub[1] + quote + hidden
 	})
 	s = reQuery.ReplaceAllString(s, "$1="+hidden)
+	s = reField.ReplaceAllString(s, "$1:"+hidden)
 	s = reMAC.ReplaceAllStringFunc(s, func(m string) string { return m[:8] + ":**:**:**" })
 	s = reIPv4.ReplaceAllStringFunc(s, func(m string) string {
 		if isPublic(m) {

@@ -24,6 +24,8 @@ func TestRedactString(t *testing.T) {
 		// JSON inside a log line
 		`tcp: {"code":4,"ssid":"MyHome","wifiPwd":1234,"fw":"x"}`: `tcp: {"code":4,"ssid":"***","wifiPwd":***,"fw":"x"}`,
 		`got \"pwd\":\"hunter2\"`: `got \"pwd\":\"***\"`,
+		// a Go map printed in a log line (#19: a debug line showed the MQTT password)
+		`[mqtt] map[client_id:080c0e0847F1 password:"d07894d2a9" protocol:MQTT username:080c0e0847F1 will_payload:{"token":"abc"}]`: `[mqtt] map[client_id:080c0e****F1 password:*** protocol:MQTT username:*** will_payload:{"token":"***"}]`,
 		// JSON text is redacted by key
 		`{"ssid":"MyHome","pwd":"hunter2","uid":"0800c0007889","host":"8.8.8.8"}`: `{"host":"<public-ip>","pwd":"***","ssid":"***","uid":"0800c0****89"}`,
 	} {
