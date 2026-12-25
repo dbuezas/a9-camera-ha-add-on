@@ -370,7 +370,7 @@ func TestAPIAlert(t *testing.T) {
 	b, _ := io.ReadAll(res.Body)
 	res.Body.Close()
 	require.Equal(t, 200, res.StatusCode)
-	require.Equal(t, `{"code":200,"message":"OK","data":null}`, string(b))
+	require.Equal(t, `{"code":200,"message":"OK","data":{}}`, string(b))
 	require.True(t, srv.Known("080c0e0847F1"))
 }
 

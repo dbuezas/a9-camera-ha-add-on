@@ -18,6 +18,7 @@ const APIPrefix = "/app/api/"
 // HandleAPI answers the bootstrap requests of the camera (POST /app/api/...)
 func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	var data any
+	status := 200
 	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
 	s.cam(r.URL.Query().Get("devicesCode"))
 
@@ -46,6 +47,7 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 			{"cloudStorage", 0},
 		}
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).Msg("[a9] dev info")
+		s.alertRestart(uid)
 		if n := s.countDevInfo(uid); n == devInfoRepeats {
 			s.Log.Warn().Str("uid", uid).Int("times", n).
 				Msg("[a9] camera asks getDevInfo again and again and never asks getA9ConfCheck: it does not accept the answer")
@@ -71,13 +73,21 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	case "ApiAlertRecord/a9SendAlertV3":
 		// firmware 2026 (#19) reports alerts, probably motion. The answer is a guess.
 		uid := s.alert(r, reqBody)
+		reply := s.nextAlertReply(uid)
+		data, status = reply.data, reply.status
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).
-			Str("query", r.URL.RawQuery).Str("body", string(reqBody)).Msg("[a9] alert")
+			Str("query", r.URL.RawQuery).Str("body", string(reqBody)).Str("reply", reply.name).Msg("[a9] alert")
 
 	default:
 		s.Log.Warn().Str("path", r.URL.Path).Msg("[a9] unknown api request")
 		s.traceHTTP(r, reqBody, 404, nil)
 		http.NotFound(w, r)
+		return
+	}
+
+	if status != 200 {
+		s.traceHTTP(r, reqBody, status, nil)
+		http.Error(w, http.StatusText(status), status)
 		return
 	}
 

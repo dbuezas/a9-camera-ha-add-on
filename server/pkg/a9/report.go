@@ -16,6 +16,9 @@ type camState struct {
 	mqtt    map[string]any
 	mqttAt  time.Time
 	alertAt time.Time
+
+	alertN     int    // alerttest.go
+	alertReply string // alerttest.go, "" when no alert waits for a result
 }
 
 // MQTTInfoTopic is where newer firmware publishes its state (battery, SD card, PIR...)
