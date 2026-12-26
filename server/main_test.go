@@ -394,7 +394,7 @@ func TestDiagnostics(t *testing.T) {
 	require.Equal(t, 200, res.StatusCode)
 	require.Contains(t, res.Header.Get("Content-Disposition"), "attachment")
 	s := string(b)
-	require.Contains(t, s, "getDevInfo?devicesCode=5c0015****00&random=***&token=***")
+	require.Contains(t, s, "getDevInfo?devicesCode=5c0015****00&random=***")
 	require.Contains(t, s, "/app/new/path?token=***")
 	require.Contains(t, s, `\"userInfo_state\":1`)
 	for _, secret := range []string{"7b934e6b39", "XKVJWJ", "abcdef1234", "5c0015012C00"} {

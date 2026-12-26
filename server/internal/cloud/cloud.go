@@ -76,6 +76,8 @@ type HTTP struct {
 	Dial  func(ctx context.Context, network, addr string) (net.Conn, error)
 	Log   zerolog.Logger
 	Trace func(kind, addr string, data map[string]any)
+	// Rewrite may change the answer the camera gets. Nil: same answer.
+	Rewrite func(r *http.Request, body []byte) []byte
 }
 
 func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +104,12 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec["status"], rec["response"] = status, string(resBody)
+	if h.Rewrite != nil {
+		if b := h.Rewrite(r, resBody); !bytes.Equal(b, resBody) {
+			rec["sent_to_camera"] = string(b)
+			resBody = b
+		}
+	}
 	h.Trace("http", r.RemoteAddr, rec)
 	h.Log.Info().Str("addr", r.RemoteAddr).Str("url", url).Int("status", status).
 		Str("request", string(reqBody)).Str("response", string(resBody)).Msg("[cloud] relay")
@@ -131,13 +139,19 @@ func (h *HTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTP) forward(r *http.Request, url string, body []byte) (int, http.Header, []byte, error) {
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	// a client may close its side right after the request, the answer still counts
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, r.Method, url, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, nil, err
 	}
 	req.Header = r.Header.Clone()
+	if r.Header.Get("User-Agent") == "" {
+		// The cloud closes the connection without an answer when it sees Go's own User-Agent.
+		// The cameras send none, and an empty value here means none.
+		req.Header.Set("User-Agent", "")
+	}
 	client := &http.Client{
 		Transport: &http.Transport{DialContext: h.Dial, DisableKeepAlives: true},
 		// the camera follows redirects itself, if at all

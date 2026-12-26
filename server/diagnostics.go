@@ -34,25 +34,31 @@ func setListen(name, addr string, err error) {
 	}
 }
 
-// serveMQTT records what cameras send on the MQTT port (#18). With upstream it passes them on
-// to that broker (relay mode). A busy port is not fatal: the Mosquitto add-on may use it.
-func serveMQTT(addr, upstream string) {
+// serveMQTT is the MQTT broker for cameras with newer firmware (#18, #19). With forward, clients
+// that are not cameras go to that broker. A busy port is not fatal: Mosquitto may use it.
+// With upstream it relays to that real broker instead (#18).
+func serveMQTT(addr, upstream, forward string) {
 	if addr == "" {
 		return
 	}
 	ln, err := net.Listen("tcp", addr)
 	setListen("mqtt", addr, err)
 	if err != nil {
-		log.Warn().Err(err).Msg("[main] mqtt: port busy, not recording MQTT (stop the Mosquitto add-on while testing)")
+		log.Warn().Err(err).Msg("[main] mqtt: port busy, cameras with newer firmware need it (see mqtt_forward in the docs)")
 		return
 	}
 	go func() {
 		trace := func(a string, rec map[string]any) { diags.Add("mqtt", a, rec) }
 		if upstream != "" {
-			err = mqttspy.Relay(ln, upstream, cloud.Dial, log, trace)
-		} else {
-			err = mqttspy.Serve(ln, log, trace)
+			log.Warn().Err(mqttspy.Relay(ln, upstream, cloud.Dial, log, trace)).Msg("[main] mqtt")
+			return
 		}
+		err := mqttspy.Serve(ln, log, trace, mqttspy.Options{
+			Forward:   forward,
+			IsCamera:  func(id, _ string) bool { return server.Known(id) },
+			OnPublish: server.HandleMQTT,
+			Reply:     server.ReplyMQTT,
+		})
 		log.Warn().Err(err).Msg("[main] mqtt")
 	}()
 }
@@ -79,8 +85,9 @@ func apiDiagnostics(w http.ResponseWriter, _ *http.Request) {
 		devices = append(devices, toJSON(d))
 	}
 	events, logs := diags.Snapshot()
+	hide := diag.NewLabels()
 	for i, l := range logs {
-		logs[i] = diag.RedactString(l)
+		logs[i] = hide.RedactString(l)
 	}
 	listenMu.Lock()
 	ls := map[string]string{}
@@ -95,8 +102,8 @@ func apiDiagnostics(w http.ResponseWriter, _ *http.Request) {
 		"time":    time.Now().Format(time.RFC3339),
 		"options": opts,
 		"listen":  ls,
-		"devices": diag.Redact(devices),
-		"events":  diag.Redact(events),
+		"devices": hide.Redact(devices),
+		"events":  hide.Redact(events),
 		"log":     logs,
 	}
 

@@ -19,6 +19,7 @@ const APIPrefix = "/app/api/"
 func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	var data any
 	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	s.cam(r.URL.Query().Get("devicesCode"))
 
 	switch strings.TrimPrefix(r.URL.Path, APIPrefix) {
 	case "ApiSysDevicesBatch/registerDevices":
@@ -66,6 +67,12 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 			{"version", nil},
 		}
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).Str("path", r.URL.Path).Msg("[a9] bootstrap")
+
+	case "ApiAlertRecord/a9SendAlertV3":
+		// firmware 2026 (#19) reports motion alerts. The answer is a guess, cameras accept any.
+		uid := s.alert(r, reqBody)
+		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).
+			Str("query", r.URL.RawQuery).Str("body", string(reqBody)).Msg("[a9] alert")
 
 	default:
 		s.Log.Warn().Str("path", r.URL.Path).Msg("[a9] unknown api request")

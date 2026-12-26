@@ -1,14 +1,16 @@
-// Package mqttspy records what MQTT clients send. Newer camera firmware (2025) talks MQTT on
-// port 1883 (#18). Serve is a tiny broker that accepts every client, grants every
-// subscription and sends nothing on its own. Relay passes the clients on to the real broker.
+// Package mqttspy is a tiny MQTT broker for cameras. Newer firmware (2025) needs one on port 1883
+// (#18, #19). It accepts every client, grants every subscription, sends nothing on its own and
+// records what the clients send.
 package mqttspy
 
 import (
 	"bufio"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
@@ -38,28 +40,39 @@ const (
 // Trace gets one record for each packet a client sends
 type Trace func(addr string, data map[string]any)
 
-func Serve(ln net.Listener, log zerolog.Logger, trace Trace) error {
+// Options of Serve
+type Options struct {
+	// Forward sends the MQTT clients that are not cameras to this broker (#19): the add-on
+	// takes port 1883, and the Mosquitto add-on moves to another port. Empty: no forwarding.
+	Forward  string
+	IsCamera func(clientID, willTopic string) bool
+	// OnPublish gets each message a camera publishes
+	OnPublish func(topic string, payload []byte)
+	// Reply returns a message for the camera after one it published. topic "" sends nothing.
+	Reply func(topic string, payload []byte) (replyTopic string, reply []byte)
+}
+
+func Serve(ln net.Listener, log zerolog.Logger, trace Trace, opt Options) error {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		go handle(conn, log, trace)
+		go handle(conn, log, trace, opt)
 	}
 }
 
-func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
+func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 	defer conn.Close()
 	addr := conn.RemoteAddr().String()
 	log = log.With().Str("addr", addr).Logger()
-	log.Info().Msg("[mqtt] client connected")
-	trace(addr, map[string]any{"packet": "tcp-open"})
 
 	r := bufio.NewReader(conn)
 	level := byte(4) // MQTT 3.1.1 until CONNECT says otherwise
+	first := true
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Minute))
-		head, body, err := readPacket(r)
+		head, body, raw, err := readRaw(r)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				trace(addr, map[string]any{"packet": "error", "error": err.Error()})
@@ -69,13 +82,47 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
 		}
 		typ, flags := head>>4, head&0x0f
 		rec, reply := parse(typ, flags, body, &level)
+		if first {
+			first = false
+			if opt.Forward != "" && typ == typeConnect && !isCamera(opt, rec) {
+				// not a camera: its packets are not recorded, they may hold private data
+				log.Debug().Interface("client_id", rec["client_id"]).Str("to", opt.Forward).Msg("[mqtt] forwarding client")
+				_ = conn.SetReadDeadline(time.Time{})
+				forward(conn, r, raw, opt.Forward, log)
+				return
+			}
+			log.Info().Msg("[mqtt] client connected")
+			trace(addr, map[string]any{"packet": "tcp-open"})
+		}
 		trace(addr, rec)
-		log.Info().Interface("packet", rec["packet"]).Interface("topic", rec["topic"]).
+		ev := log.Info()
+		if typ == typePingreq {
+			ev = log.Debug() // every few seconds
+		}
+		ev.Interface("packet", rec["packet"]).Interface("topic", rec["topic"]).
 			Interface("client_id", rec["client_id"]).Msg("[mqtt]")
-		log.Debug().Msgf("[mqtt] %v", rec)
+		if b, err := json.Marshal(rec); err == nil {
+			log.Debug().RawJSON("packet", b).Msg("[mqtt] packet") // JSON, so the diagnostics file can hide secrets
+		}
+		if typ == typePublish && opt.OnPublish != nil {
+			if p, ok := publishPayload(flags, body, level); ok {
+				opt.OnPublish(rec["topic"].(string), p)
+			}
+		}
 		if reply != nil {
 			if _, err = conn.Write(reply); err != nil {
 				return
+			}
+		}
+		if typ == typePublish && opt.Reply != nil {
+			if p, ok := publishPayload(flags, body, level); ok {
+				if topic, msg := opt.Reply(rec["topic"].(string), p); topic != "" {
+					trace(addr, map[string]any{"packet": "publish", "from": "server", "topic": topic, "payload": string(msg)})
+					log.Info().Str("topic", topic).Str("payload", string(msg)).Msg("[mqtt] sent")
+					if _, err = conn.Write(publish(topic, msg, level)); err != nil {
+						return
+					}
+				}
 			}
 		}
 		if typ == typeDisconnect {
@@ -84,9 +131,100 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace) {
 	}
 }
 
-func readPacket(r *bufio.Reader) (byte, []byte, error) {
-	head, body, _, err := readRaw(r)
-	return head, body, err
+// publish makes a PUBLISH packet, QoS 0
+func publish(topic string, payload []byte, level byte) []byte {
+	body := binary.BigEndian.AppendUint16(nil, uint16(len(topic)))
+	body = append(body, topic...)
+	if level >= 5 {
+		body = append(body, 0) // no properties
+	}
+	body = append(body, payload...)
+	out := []byte{typePublish << 4}
+	for n := len(body); ; {
+		b := byte(n & 0x7f)
+		if n >>= 7; n > 0 {
+			out = append(out, b|0x80)
+			continue
+		}
+		return append(append(out, b), body...)
+	}
+}
+
+// publishPayload returns the payload of a PUBLISH body, as it is
+func publishPayload(flags byte, body []byte, level byte) ([]byte, bool) {
+	p := &reader{b: body}
+	p.str() // topic
+	if (flags>>1)&3 > 0 {
+		p.next(2)
+	}
+	if level >= 5 {
+		p.props()
+	}
+	payload := p.rest()
+	return payload, p.err == nil
+}
+
+func isCamera(opt Options, rec map[string]any) bool {
+	id, _ := rec["client_id"].(string)
+	will, _ := rec["will_topic"].(string)
+	if strings.HasPrefix(will, "Naxclow/") {
+		return true
+	}
+	return opt.IsCamera != nil && opt.IsCamera(id, will)
+}
+
+// forward passes a client on to the other broker, as it is. connect is the CONNECT packet
+// already read, r holds what came after it.
+func forward(conn net.Conn, r *bufio.Reader, connect []byte, to string, log zerolog.Logger) {
+	up, err := net.DialTimeout("tcp", to, 5*time.Second)
+	if err != nil {
+		log.Warn().Err(err).Str("to", to).Msg("[mqtt] cannot reach the broker for non-camera clients")
+		return
+	}
+	defer up.Close()
+	if _, err = up.Write(connect); err != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, r); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(conn, up); done <- struct{}{} }()
+	<-done // one side is gone: the defers close both
+}
+
+// readRaw reads one packet and also returns its bytes as they came
+func readRaw(r *bufio.Reader) (head byte, body, raw []byte, err error) {
+	head, err = r.ReadByte()
+	if err != nil {
+		return
+	}
+	raw = []byte{head}
+	n, mul := 0, 1
+	for i := 0; ; i++ {
+		var b byte
+		if b, err = r.ReadByte(); err != nil {
+			return
+		}
+		raw = append(raw, b)
+		n += int(b&0x7f) * mul
+		if b&0x80 == 0 {
+			break
+		}
+		if i == 3 {
+			err = errors.New("bad remaining length")
+			return
+		}
+		mul *= 128
+	}
+	if n > maxPacket {
+		err = errors.New("packet too big")
+		return
+	}
+	body = make([]byte, n)
+	if _, err = io.ReadFull(r, body); err != nil {
+		return
+	}
+	raw = append(raw, body...)
+	return
 }
 
 // parse describes one packet and makes the answer of a broker that accepts everything

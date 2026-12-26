@@ -358,3 +358,86 @@ func TestAPITrace(t *testing.T) {
 	require.Equal(t, "/app/api/ApiSysDevices/newThing?devicesCode=0800c0000001", traces[0]["url"])
 	require.Equal(t, "hello", traces[0]["body"])
 }
+
+// Firmware 202603171457 (#19) sends alerts. They get an OK, and the UID becomes known.
+func TestAPIAlert(t *testing.T) {
+	srv := a9.NewServer()
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	require.False(t, srv.Known("080c0e0847F1"))
+	res, err := http.Post(ts.URL+"/app/api/ApiAlertRecord/a9SendAlertV3?devicesCode=080c0e0847F1", "", nil)
+	require.NoError(t, err)
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	require.Equal(t, `{"code":200,"message":"OK","data":null}`, string(b))
+	require.True(t, srv.Known("080c0e0847F1"))
+}
+
+// Newer firmware publishes its state by MQTT (#19). It joins the TCP base info, newest wins,
+// and its secrets are dropped.
+func TestMQTTInfo(t *testing.T) {
+	srv, addr := startServer(t)
+	cam, err := fakecam.Dial(addr, "0800c0035826")
+	require.NoError(t, err)
+	defer cam.Close()
+	dev := waitDevice(t, srv, "0800c0035826")
+	require.Eventually(t, func() bool { return dev.Info()["version"] != nil }, 2*time.Second, 10*time.Millisecond)
+	require.EqualValues(t, 100, dev.Info()["devPower"])
+
+	srv.HandleMQTT(a9.MQTTInfoTopic, []byte(`{"devPower":55,"pirGrade":2,"devicesCode":"0800c0035826","token":"abc","random":"XYZ"}`))
+	info := dev.Info()
+	require.EqualValues(t, 55, info["devPower"])
+	require.EqualValues(t, 2, info["pirGrade"])
+	require.Equal(t, "202302031142", info["version"])
+	require.NotContains(t, info, "token")
+	require.NotContains(t, info, "random")
+	require.NotContains(t, info, "devicesCode")
+
+	srv.HandleMQTT("Naxclow/P2P/Users/Device/Status", []byte(`{"devicesCode":"0800c0035826","devPower":1}`))
+	require.EqualValues(t, 55, dev.Info()["devPower"], "other topics are ignored")
+}
+
+// Firmware 202603171457 sends the UID in a form body (#19)
+func TestAlertFormBody(t *testing.T) {
+	srv := a9.NewServer()
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	res, err := http.Post(ts.URL+"/app/api/ApiAlertRecord/a9SendAlertV3", "application/x-www-form-urlencoded",
+		strings.NewReader("devicesCode=080c0e0847F1&random=ABCDEF&token=0123456789"))
+	require.NoError(t, err)
+	res.Body.Close()
+	require.True(t, srv.Known("080c0e0847F1"))
+}
+
+// An alert without a UID belongs to the connected camera with that IP
+func TestAlertByIP(t *testing.T) {
+	srv, addr := startServer(t)
+	cam, err := fakecam.Dial(addr, "0800c0035826")
+	require.NoError(t, err)
+	defer cam.Close()
+	dev := waitDevice(t, srv, "0800c0035826")
+	require.True(t, dev.LastAlert().IsZero())
+
+	ts := httptest.NewServer(http.HandlerFunc(srv.HandleAPI))
+	defer ts.Close()
+	res, err := http.Post(ts.URL+"/app/api/ApiAlertRecord/a9SendAlertV3", "application/json", strings.NewReader(`{"type":1}`))
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	require.WithinDuration(t, time.Now(), dev.LastAlert(), 2*time.Second)
+}
+
+// The real cloud sends the time when a camera says it is online (#18)
+func TestReplyMQTT(t *testing.T) {
+	s := a9.NewServer()
+	topic, msg := s.ReplyMQTT("Naxclow/P2P/Users/Device/Status", []byte(`{"device":"5c000e001D88","token":"x","status": 1}`))
+	require.Equal(t, "Naxclow/P2P/Users/Device/sub/5c000e001D88", topic)
+	require.Regexp(t, `^\{"code":216,"ntpTimer":\d{10},"timeZone":-?\d+\}$`, string(msg))
+	for _, p := range []string{`{"device":"5c000e001D88","status": 0}`, `{"status":1}`, `x`} {
+		topic, _ = s.ReplyMQTT("Naxclow/P2P/Users/Device/Status", []byte(p))
+		require.Empty(t, topic, p)
+	}
+	topic, _ = s.ReplyMQTT("Naxclow/P2P/Users/Device/Info", []byte(`{"device":"5c000e001D88","status": 1}`))
+	require.Empty(t, topic)
+}

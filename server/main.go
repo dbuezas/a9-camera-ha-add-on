@@ -20,6 +20,7 @@ import (
 	"github.com/AlexxIT/go2rtc/pkg/mjpeg"
 	"github.com/AlexxIT/go2rtc/pkg/rtsp"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/hub"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
 	"github.com/rs/zerolog"
@@ -43,9 +44,10 @@ func main() {
 	camPort := flag.Int("port", 6123, "camera TCP and UDP port")
 	rtspAddr := flag.String("rtsp", ":8556", "RTSP address, empty to disable")
 	host := flag.String("host", "", "IP announced to the cameras (default: the IP they connected to)")
-	mqttAddr := flag.String("mqtt", ":1883", "MQTT port, only records what cameras send there, empty to disable")
-	relay := flag.Bool("relay", false, "pass camera HTTP and MQTT on to the real Naxclow cloud and record both sides (#18)")
+	mqttAddr := flag.String("mqtt", "", "MQTT broker address, ex: :1883, cameras with newer firmware need it (empty: off)")
+	relay := flag.Bool("relay", false, "pass the cameras on to the real Naxclow cloud and record both sides, no local video (#18)")
 	mqttUpstream := flag.String("mqtt-upstream", "v720.p2p.naxclow.com:1883", "real MQTT broker for -relay")
+	mqttForward := flag.String("mqtt-forward", "", "broker for MQTT clients that are not cameras, ex: 127.0.0.1:1885 (#19)")
 	level := flag.String("log", "", "log level: trace, debug, info, warn, error (default: add-on option or info)")
 	flag.Parse()
 
@@ -62,6 +64,13 @@ func main() {
 				*httpAddr = ":" + strconv.Itoa(*opts.CameraHTTPPort)
 			}
 		}
+		// off by default: after a host restart it could take the port before Mosquitto does
+		if !set["mqtt"] && (opts.MQTTBroker || opts.MQTTForward != "") {
+			*mqttAddr = ":1883"
+		}
+		if !set["mqtt-forward"] && opts.MQTTForward != "" {
+			*mqttForward = opts.MQTTForward
+		}
 		if !set["relay"] {
 			*relay = opts.CloudRelay
 		}
@@ -72,13 +81,16 @@ func main() {
 			*settingsPath = "/data/settings.json"
 		}
 	}
+	if *relay && *mqttAddr == "" {
+		*mqttAddr = ":1883"
+	}
 	lvl, err := zerolog.ParseLevel(*level)
 	if err != nil || *level == "" {
 		lvl = zerolog.InfoLevel
 	}
 	zerolog.TimeFieldFormat = time.RFC3339Nano // the console writer shows milliseconds
 	// stdout gets the chosen level, the diagnostics file always gets debug
-	console := zerolog.ConsoleWriter{Out: os.Stdout, TimeFormat: "15:04:05.000"}
+	console := zerolog.ConsoleWriter{Out: diag.Writer{W: os.Stdout}, TimeFormat: "15:04:05.000"}
 	diagWriter := zerolog.ConsoleWriter{Out: diags, TimeFormat: "15:04:05.000", NoColor: true}
 	log = zerolog.New(zerolog.MultiLevelWriter(
 		&zerolog.FilteredLevelWriter{Writer: zerolog.LevelWriterAdapter{Writer: console}, Level: lvl},
@@ -99,6 +111,18 @@ func main() {
 		return server.Dial("a9:" + name)
 	})
 
+	upstream := ""
+	serveTCP, serveUDP := server.ServeTCP, server.ServeUDP
+	if *relay {
+		upstream = *mqttUpstream
+		trace := func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
+		data := &cloud.Data{Dial: cloud.Dial, Log: log, Trace: trace, Host: *host, Port: *camPort}
+		cloudHTTP = &cloud.HTTP{Dial: cloud.Dial, Log: log, Trace: trace, Rewrite: data.Rewrite}
+		serveTCP, serveUDP = data.ServeTCP, data.ServeUDP
+		log.Warn().Str("mqtt_upstream", upstream).
+			Msg("[main] relay mode: cameras talk to the real Naxclow cloud through this server, no local video")
+	}
+
 	camAddr := ":" + strconv.Itoa(*camPort)
 
 	tcp, err := net.Listen("tcp", camAddr)
@@ -106,14 +130,14 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("[main] camera tcp")
 	}
-	go func() { log.Fatal().Err(server.ServeTCP(tcp)).Msg("[main] camera tcp") }()
+	go func() { log.Fatal().Err(serveTCP(tcp)).Msg("[main] camera tcp") }()
 
 	udpAddr, _ := net.ResolveUDPAddr("udp", camAddr)
 	udp, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
 		log.Fatal().Err(err).Msg("[main] camera udp")
 	}
-	go func() { log.Fatal().Err(server.ServeUDP(udp)).Msg("[main] camera udp") }()
+	go func() { log.Fatal().Err(serveUDP(udp)).Msg("[main] camera udp") }()
 
 	if *rtspAddr != "" {
 		ln, err := net.Listen("tcp", *rtspAddr)
@@ -123,16 +147,7 @@ func main() {
 		go serveRTSP(ln)
 	}
 
-	upstream := ""
-	if *relay {
-		upstream = *mqttUpstream
-		cloudHTTP = &cloud.HTTP{Dial: cloud.Dial, Log: log, Trace: func(kind, addr string, data map[string]any) {
-			diags.Add(kind, addr, data)
-		}}
-		log.Warn().Str("mqtt_upstream", upstream).
-			Msg("[main] relay mode: cameras talk to the real Naxclow cloud through this server, no local video")
-	}
-	serveMQTT(*mqttAddr, upstream)
+	serveMQTT(*mqttAddr, upstream, *mqttForward)
 
 	mux := routes()
 

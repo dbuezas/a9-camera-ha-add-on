@@ -51,9 +51,15 @@ func relay(cam net.Conn, upstream string, dial Dial, log zerolog.Logger, trace T
 	wg.Add(2)
 	pipe := func(from string, src, dst net.Conn) {
 		defer wg.Done()
+		pings := 0
 		err := Sniff(src, dst, &level, func(rec map[string]any) {
 			if from == "cloud" {
 				rec["from"] = "cloud"
+			}
+			if p := rec["packet"]; p == "ping" || p == "pong" {
+				if pings++; pings > 3 {
+					return // every 10 s, they would fill the file
+				}
 			}
 			trace(addr, rec)
 			log.Info().Str("from", from).Interface("packet", rec["packet"]).Interface("topic", rec["topic"]).
@@ -89,40 +95,4 @@ func Sniff(src io.Reader, dst io.Writer, level *atomic.Uint32, emit func(map[str
 		level.Store(uint32(l))
 		emit(rec)
 	}
-}
-
-// readRaw reads one packet and also returns its bytes as they came
-func readRaw(r *bufio.Reader) (head byte, body, raw []byte, err error) {
-	head, err = r.ReadByte()
-	if err != nil {
-		return
-	}
-	raw = []byte{head}
-	n, mul := 0, 1
-	for i := 0; ; i++ {
-		var b byte
-		if b, err = r.ReadByte(); err != nil {
-			return
-		}
-		raw = append(raw, b)
-		n += int(b&0x7f) * mul
-		if b&0x80 == 0 {
-			break
-		}
-		if i == 3 {
-			err = errors.New("bad remaining length")
-			return
-		}
-		mul *= 128
-	}
-	if n > maxPacket {
-		err = errors.New("packet too big")
-		return
-	}
-	body = make([]byte, n)
-	if _, err = io.ReadFull(r, body); err != nil {
-		return
-	}
-	raw = append(raw, body...)
-	return
 }

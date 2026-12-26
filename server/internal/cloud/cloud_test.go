@@ -16,9 +16,11 @@ import (
 
 func TestHTTPRelay(t *testing.T) {
 	var gotHost, gotBody, gotURL string
+	var gotAgent []string
 	real := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		gotHost, gotBody, gotURL = r.Host, string(b), r.URL.RequestURI()
+		gotAgent = r.Header["User-Agent"]
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":200,"message":"OK","data":{"tcpPort":29940}}`))
 	}))
@@ -49,6 +51,7 @@ func TestHTTPRelay(t *testing.T) {
 
 	require.Equal(t, "v720.naxclow.com", gotHost)
 	require.Equal(t, "abc", gotBody)
+	require.Empty(t, gotAgent, "the real cloud closes the connection when it sees Go's User-Agent")
 	require.Equal(t, "/app/api/ApiServer/getA9ConfCheck?devicesCode=5c000e001D88", gotURL)
 	require.Len(t, recs, 1)
 	require.Equal(t, 200, recs[0]["status"])

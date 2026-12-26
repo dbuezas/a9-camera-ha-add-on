@@ -3,6 +3,7 @@ package a9
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net"
 	"slices"
@@ -52,7 +53,8 @@ type Device struct {
 	subs    []*Subscriber
 	session *session
 	udpAddr *net.UDPAddr
-	info    map[string]any
+	info    map[string]any // base info and applied settings, from TCP
+	infoAt  time.Time
 
 	lastFrame   []byte
 	lastFrameAt time.Time
@@ -114,11 +116,31 @@ func (d *Device) RemoteAddr() string {
 	return d.conn.RemoteAddr().String()
 }
 
-// Info returns the last "base info" the camera sent (firmware version, IR LED state...)
+// Info returns the last "base info" the camera sent (firmware version, IR LED state...),
+// with the fields it reports by MQTT. For a field in both, the newer report wins.
 func (d *Device) Info() map[string]any {
+	mqtt, mqttAt, _ := d.srv.camReport(d.UID)
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	return maps.Clone(d.info)
+	tcp, tcpAt := maps.Clone(d.info), d.infoAt
+	d.mu.Unlock()
+	if mqtt == nil {
+		return tcp
+	}
+	if tcpAt.After(mqttAt) {
+		maps.Copy(mqtt, tcp)
+		return mqtt
+	}
+	if tcp == nil {
+		tcp = map[string]any{}
+	}
+	maps.Copy(tcp, mqtt)
+	return tcp
+}
+
+// LastAlert returns when the camera last sent an alert (probably motion), zero if never
+func (d *Device) LastAlert() time.Time {
+	_, _, at := d.srv.camReport(d.UID)
+	return at
 }
 
 // LastFrame returns the newest JPEG frame and when it arrived
@@ -309,10 +331,12 @@ func (d *Device) runSession(s *session) {
 
 func (d *Device) readTCP() error {
 	for {
-		_ = d.conn.SetReadDeadline(time.Now().Add(tcpTimeout))
+		start := time.Now()
+		_ = d.conn.SetReadDeadline(start.Add(tcpTimeout))
 		pkt, err := ReadPacket(d.conn)
 		if err != nil {
-			return err
+			// a camera that restarts goes silent first, the error comes later
+			return fmt.Errorf("%w (last packet %.1fs ago)", err, time.Since(start).Seconds())
 		}
 
 		switch pkt.Cmd {
@@ -363,6 +387,7 @@ func (d *Device) handleTCPMessage(pkt *Packet) {
 			delete(info, "code")
 			d.mu.Lock()
 			d.info = info
+			d.infoAt = time.Now()
 			s := d.session
 			open := s != nil && s.ready && !s.opened
 			if open {
@@ -393,6 +418,7 @@ func (d *Device) handleTCPMessage(pkt *Packet) {
 				d.info = map[string]any{}
 			}
 			maps.Copy(d.info, fields)
+			d.infoAt = time.Now()
 			d.mu.Unlock()
 			d.log.Debug().Msgf("[a9] applied %s", msg.Content)
 			d.notify()

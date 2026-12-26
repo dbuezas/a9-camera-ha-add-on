@@ -32,7 +32,7 @@ func TestSpy(t *testing.T) {
 		mu.Lock()
 		recs = append(recs, rec)
 		mu.Unlock()
-	})
+	}, Options{})
 
 	c, err := net.Dial("tcp", ln.Addr().String())
 	require.NoError(t, err)
@@ -86,4 +86,30 @@ func TestMQTT5Connect(t *testing.T) {
 	require.Equal(t, "cam1", rec["client_id"])
 	require.Nil(t, rec["error"])
 	require.Equal(t, []byte{0x20, 3, 0, 0, 0}, reply)
+}
+
+func TestReply(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	long := make([]byte, 200) // the length needs two bytes
+	go Serve(ln, zerolog.Nop(), func(string, map[string]any) {}, Options{Reply: func(topic string, _ []byte) (string, []byte) {
+		if topic != "up" {
+			return "", nil
+		}
+		return "sub", long
+	}})
+	c, err := net.Dial("tcp", ln.Addr().String())
+	require.NoError(t, err)
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+	_, _ = c.Write(packet(0x10, str("MQTT"), []byte{4, 2, 0, 60}, str("cam")))
+	_, err = io.ReadFull(c, make([]byte, 4))
+	require.NoError(t, err)
+	_, _ = c.Write(packet(0x30, str("other"), []byte("x")))
+	_, _ = c.Write(packet(0x30, str("up"), []byte("x")))
+	got := make([]byte, 3+5+200)
+	_, err = io.ReadFull(c, got)
+	require.NoError(t, err)
+	require.Equal(t, append([]byte{0x30, 0xCD, 0x01, 0, 3, 's', 'u', 'b'}, long...), got)
 }

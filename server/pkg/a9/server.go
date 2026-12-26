@@ -42,6 +42,7 @@ type Server struct {
 	udp     *net.UDPConn
 	udpDevs map[string]*Device // by UDP address
 	devInfo map[string]int     // getDevInfo requests since the last getA9ConfCheck, by UID
+	cams    map[string]*camState // what cameras report outside their TCP connection, by UID
 }
 
 func NewServer() *Server {
@@ -53,6 +54,13 @@ func NewServer() *Server {
 	}
 	s.settings.load()
 	return s
+}
+
+// Known tells if a camera with this UID called the cloud API or is connected
+func (s *Server) Known(uid string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cams[uid] != nil || s.devices[uid] != nil
 }
 
 // Get returns a connected device or nil
