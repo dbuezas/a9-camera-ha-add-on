@@ -112,6 +112,12 @@ The add-on uses the host network:
 After the add-on restarts, cameras come back by themselves. Some firmware versions wait about 8 minutes
 before they retry. Restarting the camera brings it back at once.
 
+## A camera restarts after each motion alert
+
+If a camera goes offline about 30 seconds after each motion alert and then comes back, take its SD card
+out. On one camera with firmware `202603171457` this stopped the restarts, and most recordings on the
+card were empty files (#19).
+
 ## Credits
 
 Camera protocol reverse engineered by https://github.com/intx82/a9-v720.
