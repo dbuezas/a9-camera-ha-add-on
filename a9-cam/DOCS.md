@@ -70,6 +70,25 @@ Version 3 is a rewrite in Go. It does not use Python or FFmpeg anymore.
 | --- | --- | --- |
 | `log_level` | `info` | `debug` shows every camera message and stream statistics |
 | `camera_http_port` | `80` | Port for the cameras' cloud calls. They always call port 80, so only change it if another add-on uses port 80 and forwards `/app/api/` to this add-on (port 8557). `0` turns it off. |
+| `mqtt_broker` | `false` | Turns on the MQTT broker on port 1883 that cameras with newer firmware need. See [MQTT](#mqtt). |
+| `mqtt_forward` | | Where MQTT clients that are not cameras go, for example `127.0.0.1:1885`. Turns the broker on too. See [MQTT](#mqtt). |
+
+## MQTT
+
+Some cameras with newer firmware (2025 and later) connect to an MQTT broker on port 1883. Without
+one they restart about every 50 seconds. This add-on has its own small broker for them. It is off by
+default, because Mosquitto uses the same port.
+
+**Without the Mosquitto add-on:** turn on `mqtt_broker` and restart this add-on.
+
+**With the Mosquitto add-on:** the cameras do not log in, so Mosquitto refuses them. Both can share the port:
+
+1. In the Mosquitto add-on, Configuration → Network, change port `1883/tcp` to `1885`, and restart it.
+   Home Assistant itself is not affected: it talks to Mosquitto inside Home Assistant on port 1883.
+2. In this add-on, set `mqtt_forward` to `127.0.0.1:1885`, and restart it. This also turns the broker on.
+
+Now this add-on answers the cameras, and every other MQTT client that connects to port 1883 goes on
+to Mosquitto as before. Their traffic is not recorded.
 
 ## Audio
 
@@ -84,6 +103,7 @@ The add-on uses the host network:
 | --- | --- |
 | 80 | Cloud calls of the cameras (see `camera_http_port`) |
 | 6123 TCP + UDP | Camera connection |
+| 1883 | MQTT broker for the cameras, only when it is turned on (see [MQTT](#mqtt)) |
 | 8556 | RTSP |
 | 8557 | Web UI, MJPEG, snapshots, integration API |
 

@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.2.0
+
+- New: **Motion** sensor in the integration, on for 30 s after each alert of the camera (#19). Only
+  newer firmware (2026) sends alerts. Update the integration in HACS too.
+- New: MQTT broker for cameras with newer firmware (#19). They restart about every 50 seconds without
+  one. It is off by default: turn on `mqtt_broker`, or set `mqtt_forward` if you use the Mosquitto
+  add-on. See the MQTT section of the documentation.
+- New: with the broker on, the battery level and other state that newer firmware sends only by MQTT.
+- New: "Download diagnostics" button in the add-on page, a file to attach to a GitHub issue. Tokens,
+  passwords, WiFi names and public IPs are hidden there, and tokens and passwords in the log too.
+- The `getDevInfo` answer has all the fields of the real cloud (#18).
+- Fix: the firmware version was sometimes missing on the device page.
+
 ## 3.1.7
 
 - Fix: the Live button in the add-on page showed nothing (#17). Home Assistant's add-on panel

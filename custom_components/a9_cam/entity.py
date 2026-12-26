@@ -47,6 +47,8 @@ class A9Entity(Entity):
         return bool(self.state_data.get("online"))
 
     async def async_added_to_hass(self) -> None:
+        # the first state may have the version already, then no update brings it
+        self._update_device_registry()
         self.async_on_remove(
             async_dispatcher_connect(self.hass, SIGNAL_DEVICE.format(self.uid), self._handle_update)
         )

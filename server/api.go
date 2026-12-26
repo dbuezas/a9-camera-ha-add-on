@@ -25,6 +25,7 @@ type deviceJSON struct {
 	ConnectedAt time.Time      `json:"connected_at"`
 	Info        map[string]any `json:"info"`
 	Audio       bool           `json:"audio"`
+	LastAlert   *time.Time     `json:"last_alert"` // probably motion, null: none since the add-on started
 }
 
 func toJSON(d *a9.Device) deviceJSON {
@@ -37,8 +38,15 @@ func toJSON(d *a9.Device) deviceJSON {
 	return deviceJSON{
 		UID: d.UID, Online: d.Online(), Streaming: d.Streaming(),
 		Host: host, Port: p, ConnectedAt: d.ConnectedAt, Info: info,
-		Audio: d.Settings().Audio,
+		Audio: d.Settings().Audio, LastAlert: lastAlert(d),
 	}
+}
+
+func lastAlert(d *a9.Device) *time.Time {
+	if at := d.LastAlert(); !at.IsZero() {
+		return &at
+	}
+	return nil
 }
 
 func apiDevices(w http.ResponseWriter, _ *http.Request) {
@@ -209,6 +217,8 @@ func discover(httpPort int) {
 type addonOptions struct {
 	LogLevel       string `json:"log_level"`
 	CameraHTTPPort *int   `json:"camera_http_port"`
+	MQTTBroker     bool   `json:"mqtt_broker"`
+	MQTTForward    string `json:"mqtt_forward"`
 }
 
 // readAddonOptions reads the add-on options. ok is false outside of the add-on.

@@ -48,6 +48,8 @@ I did not test these projects.
 5. Home Assistant shows **A9 Camera discovered**. Click **Configure**.
 6. Restart the cameras, or wait. A camera can take up to about 10 minutes to reconnect after a restart
    of the add-on.
+7. If a camera with newer firmware (2025 and later) restarts about every 50 seconds, it needs the MQTT
+   broker of the add-on. See [MQTT](a9-cam/DOCS.md#mqtt).
 
 ## What you get
 
@@ -65,6 +67,7 @@ For each camera, a device with:
 | Battery | Battery level |
 | WiFi network / SD card | The WiFi the camera uses, and the SD card state |
 | Streaming | On while somebody watches |
+| Motion | On for 30 s after each alert of the camera. Only newer firmware (2026) sends alerts |
 | Reboot | Restarts the camera |
 
 The camera only sends video while somebody watches, so it saves battery. Dashboard pictures reuse

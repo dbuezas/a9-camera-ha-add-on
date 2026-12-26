@@ -42,6 +42,7 @@ func setup(t *testing.T) (*fakecam.Cam, string, string) {
 		log = zerolog.Nop()
 		server = a9.NewServer()
 		server.OnUpdate = bus.publish
+		server.OnTrace = func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
 		streams = hub.New(func(name string) (core.Producer, error) { return server.Dial("a9:" + name) })
 
 		var tcp net.Listener
@@ -373,4 +374,32 @@ func TestHTTPSnapshotMaxAge(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	get("?max_age=1") // too old
 	require.EqualValues(t, 2, cam.Opens.Load())
+}
+
+// The diagnostics file has the camera requests, and hides their secrets (values are made up)
+func TestDiagnostics(t *testing.T) {
+	_, _, url := setup(t)
+	res, err := http.Post(url+"/app/api/ApiSysDevices/getDevInfo?devicesCode=5c0015012C00&random=XKVJWJ&token=7b934e6b39", "", nil)
+	require.NoError(t, err)
+	res.Body.Close()
+	res, err = http.Get(url + "/app/new/path?token=abcdef1234")
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 404, res.StatusCode)
+
+	res, err = http.Get(url + "/api/diagnostics")
+	require.NoError(t, err)
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	require.Contains(t, res.Header.Get("Content-Disposition"), "attachment")
+	s := string(b)
+	require.Contains(t, s, "getDevInfo?devicesCode=5c0015****00&random=***&token=***")
+	require.Contains(t, s, "/app/new/path?token=***")
+	require.Contains(t, s, `\"userInfo_state\":1`)
+	for _, secret := range []string{"7b934e6b39", "XKVJWJ", "abcdef1234", "5c0015012C00"} {
+		require.NotContains(t, s, secret)
+	}
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(b, &out))
 }
