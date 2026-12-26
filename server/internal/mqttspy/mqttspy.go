@@ -48,8 +48,22 @@ type Options struct {
 	IsCamera func(clientID, willTopic string) bool
 	// OnPublish gets each message a camera publishes
 	OnPublish func(topic string, payload []byte)
-	// Reply returns a message for the camera after one it published. topic "" sends nothing.
-	Reply func(topic string, payload []byte) (replyTopic string, reply []byte)
+	// Reply returns the messages to send to a client after each packet it published and each ping
+	Reply func(Event) []Message
+}
+
+// Event is something a client sent. Topic is "" for a ping.
+type Event struct {
+	ClientID string
+	Local    net.Addr // the address of this machine the client connected to
+	Topic    string
+	Payload  []byte
+}
+
+// Message is one to publish to a client
+type Message struct {
+	Topic   string
+	Payload []byte
 }
 
 func Serve(ln net.Listener, log zerolog.Logger, trace Trace, opt Options) error {
@@ -70,6 +84,7 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 	r := bufio.NewReader(conn)
 	level := byte(4) // MQTT 3.1.1 until CONNECT says otherwise
 	first := true
+	clientID := ""
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Minute))
 		head, body, raw, err := readRaw(r)
@@ -104,9 +119,16 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 		if b, err := json.Marshal(rec); err == nil {
 			log.Debug().RawJSON("packet", b).Msg("[mqtt] packet") // JSON, so the diagnostics file can hide secrets
 		}
-		if typ == typePublish && opt.OnPublish != nil {
-			if p, ok := publishPayload(flags, body, level); ok {
-				opt.OnPublish(rec["topic"].(string), p)
+		if typ == typeConnect {
+			clientID, _ = rec["client_id"].(string)
+		}
+		event := Event{ClientID: clientID, Local: conn.LocalAddr()}
+		notify := typ == typePingreq
+		if typ == typePublish {
+			event.Topic, _ = rec["topic"].(string)
+			event.Payload, notify = publishPayload(flags, body, level)
+			if notify && opt.OnPublish != nil {
+				opt.OnPublish(event.Topic, event.Payload)
 			}
 		}
 		if reply != nil {
@@ -114,14 +136,12 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 				return
 			}
 		}
-		if typ == typePublish && opt.Reply != nil {
-			if p, ok := publishPayload(flags, body, level); ok {
-				if topic, msg := opt.Reply(rec["topic"].(string), p); topic != "" {
-					trace(addr, map[string]any{"packet": "publish", "from": "server", "topic": topic, "payload": string(msg)})
-					log.Info().Str("topic", topic).Str("payload", string(msg)).Msg("[mqtt] sent")
-					if _, err = conn.Write(publish(topic, msg, level)); err != nil {
-						return
-					}
+		if notify && opt.Reply != nil {
+			for _, m := range opt.Reply(event) {
+				trace(addr, map[string]any{"packet": "publish", "from": "server", "topic": m.Topic, "payload": string(m.Payload)})
+				log.Info().Str("topic", m.Topic).Str("payload", string(m.Payload)).Msg("[mqtt] sent")
+				if _, err = conn.Write(publish(m.Topic, m.Payload, level)); err != nil {
+					return
 				}
 			}
 		}
@@ -138,8 +158,12 @@ func publish(topic string, payload []byte, level byte) []byte {
 	if level >= 5 {
 		body = append(body, 0) // no properties
 	}
-	body = append(body, payload...)
-	out := []byte{typePublish << 4}
+	return frame(typePublish<<4, append(body, payload...))
+}
+
+// frame puts the fixed header (type and length) before the body of a packet
+func frame(head byte, body []byte) []byte {
+	out := []byte{head}
 	for n := len(body); ; {
 		b := byte(n & 0x7f)
 		if n >>= 7; n > 0 {

@@ -17,8 +17,9 @@ import (
 )
 
 // Data passes the control (TCP) and data (UDP) channels of the cameras on to the real server and
-// records both sides. The cloud answers getA9ConfCheck with the address of that server. Rewrite
-// puts this machine there, and keeps the real address for the relay.
+// records both sides. The cloud gives the address of that server in the answer to getA9ConfCheck, or
+// in an MQTT message (code 240, newer firmware). Rewrite puts this machine there, and keeps the real
+// address for the relay.
 type Data struct {
 	Dial  func(ctx context.Context, network, addr string) (net.Conn, error)
 	Log   zerolog.Logger
@@ -35,14 +36,21 @@ var (
 	rePort = regexp.MustCompile(`("tcpPort"\s*:\s*"?)(\d+)`)
 )
 
-// Rewrite changes the server address in an API answer. Other answers come back as they are.
-func (d *Data) Rewrite(r *http.Request, body []byte) []byte {
+// RewriteHTTP is Rewrite for an API answer
+func (d *Data) RewriteHTTP(r *http.Request, body []byte) []byte {
+	local, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	return d.Rewrite(r.RemoteAddr, local, body)
+}
+
+// Rewrite changes the server address in what the cloud sends to a camera. Data without one comes
+// back as it is. local is the address of this machine the camera connected to.
+func (d *Data) Rewrite(camera string, local net.Addr, body []byte) []byte {
 	host, port := reHost.FindSubmatch(body), rePort.FindSubmatch(body)
 	if host == nil || port == nil {
 		return body
 	}
 	us := d.Host
-	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && us == "" {
+	if addr, ok := local.(*net.TCPAddr); ok && us == "" {
 		us = addr.IP.String()
 	}
 	up := net.JoinHostPort(string(host[2]), string(port[2]))
@@ -50,9 +58,9 @@ func (d *Data) Rewrite(r *http.Request, body []byte) []byte {
 	if d.upstream == nil {
 		d.upstream = map[string]string{}
 	}
-	d.upstream[ipOf(r.RemoteAddr)] = up
+	d.upstream[ipOf(camera)] = up
 	d.mu.Unlock()
-	d.Log.Info().Str("addr", r.RemoteAddr).Str("server", up).Msg("[cloud] relay: the camera gets this machine as its server")
+	d.Log.Info().Str("addr", camera).Str("server", up).Msg("[cloud] relay: the camera gets this machine as its server")
 	body = reHost.ReplaceAll(body, []byte("${1}"+us+"${3}"))
 	return rePort.ReplaceAll(body, []byte("${1}"+strconv.Itoa(d.Port)))
 }
@@ -74,8 +82,8 @@ func ipOf(addr string) string {
 func (d *Data) dial(kind, addr string) net.Conn {
 	up := d.upstreamOf(addr)
 	if up == "" {
-		d.Trace(kind, addr, map[string]any{"packet": "error", "error": "the real server is not known, no getA9ConfCheck yet"})
-		d.Log.Warn().Str("addr", addr).Msgf("[cloud] relay %s: the real server is not known yet, restart the camera", kind)
+		d.Trace(kind, addr, map[string]any{"packet": "error", "error": "the real server is not known, no getA9ConfCheck or code 240 yet"})
+		d.Log.Warn().Str("addr", addr).Msgf("[cloud] relay %s: the real server is not known yet, open live view in the official app", kind)
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

@@ -18,6 +18,19 @@ camera                                server
   |                                              <- TCP forward 0 (close)
 ```
 
+Firmware 202506101423 never asks `getA9ConfCheck`. It gets the address by MQTT (port 1883), seen in a
+capture of the real cloud (#18). What it says on the TCP connection after that is not captured yet.
+
+```
+camera                                server
+  | HTTP POST /app/api/ApiSysDevices/getDevInfo  -> device info
+  | MQTT subscribe Naxclow/P2P/Users/Device/sub/<uid>
+  | MQTT .../Status {"status":1}                 -> {"code":216,"ntpTimer":...,"timeZone":...}
+  | MQTT .../Info   state (battery, SD card...)
+  |                                              <- {"code":240,"host":server IP,"tcpPort":6123,...} connect
+  | MQTT .../Info   {"code":241,"errStatus":0}
+```
+
 ## Porting to go2rtc
 
 The package only uses `pkg/core` of go2rtc, plus zerolog and pion/rtp, which go2rtc already has. Copy it to `pkg/a9` and add `internal/a9/a9.go`:

@@ -1,6 +1,5 @@
 // Package cloud passes camera traffic on to the real Naxclow cloud and records it (#18).
-// Newer firmware waits for a command from the cloud that nobody has seen yet: relay mode
-// shows what the real cloud sends when the official app opens live view.
+// Relay mode shows what the real cloud sends when the official app opens live view.
 package cloud
 
 import (

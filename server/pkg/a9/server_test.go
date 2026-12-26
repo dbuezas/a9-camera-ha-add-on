@@ -429,15 +429,47 @@ func TestAlertByIP(t *testing.T) {
 }
 
 // The real cloud sends the time when a camera says it is online (#18)
-func TestReplyMQTT(t *testing.T) {
+func TestReplyMQTTTime(t *testing.T) {
 	s := a9.NewServer()
-	topic, msg := s.ReplyMQTT("Naxclow/P2P/Users/Device/Status", []byte(`{"device":"5c000e001D88","token":"x","status": 1}`))
-	require.Equal(t, "Naxclow/P2P/Users/Device/sub/5c000e001D88", topic)
-	require.Regexp(t, `^\{"code":216,"ntpTimer":\d{10},"timeZone":-?\d+\}$`, string(msg))
-	for _, p := range []string{`{"device":"5c000e001D88","status": 0}`, `{"status":1}`, `x`} {
-		topic, _ = s.ReplyMQTT("Naxclow/P2P/Users/Device/Status", []byte(p))
-		require.Empty(t, topic, p)
+	reply := func(p string) []a9.MQTTMessage {
+		return s.ReplyMQTT("5c000e001D88", nil, "Naxclow/P2P/Users/Device/Status", []byte(p))
 	}
-	topic, _ = s.ReplyMQTT("Naxclow/P2P/Users/Device/Info", []byte(`{"device":"5c000e001D88","status": 1}`))
-	require.Empty(t, topic)
+	msgs := reply(`{"device":"5c000e001D88","token":"x","status": 1}`)
+	require.Len(t, msgs, 1)
+	require.Equal(t, "Naxclow/P2P/Users/Device/sub/5c000e001D88", msgs[0].Topic)
+	require.Regexp(t, `^\{"code":216,"ntpTimer":\d{10},"timeZone":-?\d+\}$`, string(msgs[0].Payload))
+	for _, p := range []string{`{"device":"5c000e001D88","status": 0}`, `{"status":1}`, `x`} {
+		require.Empty(t, reply(p), p)
+	}
+}
+
+// Firmware 202506101423 learns its TCP server from MQTT and never asks getA9ConfCheck (#18)
+func TestReplyMQTTOpen(t *testing.T) {
+	const uid, info = "5c000e001D88", "Naxclow/P2P/Users/Device/Info"
+	state := []byte(`{"devicesCode":"5c000e001D88","sdCapacity":7,"token":"x"}`)
+	local := &net.TCPAddr{IP: net.IPv4(192, 168, 0, 5), Port: 1883}
+	s, addr := startServer(t)
+
+	require.Empty(t, s.ReplyMQTT("some-client", local, "", nil), "a ping of a client that is no camera")
+	s.HandleMQTT(info, state)
+	msgs := s.ReplyMQTT(uid, local, info, state)
+	require.Len(t, msgs, 1)
+	require.Equal(t, "Naxclow/P2P/Users/Device/sub/"+uid, msgs[0].Topic)
+	require.Regexp(t, `^\{"tcpPort":\d+,"uid":"5c000e001D88","code":240,"domain":"v720.naxclow.com",`+
+		`"host":"192.168.0.5","pwd":"deadbeef","connectId":"[0-9a-f]{32}","userId":"10000001"\}$`, string(msgs[0].Payload))
+	require.Empty(t, s.ReplyMQTT(uid, local, "", nil), "not again before the camera had time to connect")
+
+	// the answer to it is not the state of the camera
+	s.HandleMQTT(info, []byte(`{"code":241,"errStatus":0,"devicesCode":"5c000e001D88"}`))
+	cam, err := fakecam.Dial(addr, uid)
+	require.NoError(t, err)
+	defer cam.Close()
+	require.EqualValues(t, 7, waitDevice(t, s, uid).Info()["sdCapacity"])
+
+	// a camera that asks getA9ConfCheck does not need it
+	const other = "5c0015012C00"
+	w := httptest.NewRecorder()
+	s.HandleAPI(w, httptest.NewRequest("POST", "/app/api/ApiServer/getA9ConfCheck?devicesCode="+other, nil))
+	s.HandleMQTT(info, []byte(`{"devicesCode":"5c0015012C00","devPower":100}`))
+	require.Empty(t, s.ReplyMQTT(other, local, "", nil))
 }

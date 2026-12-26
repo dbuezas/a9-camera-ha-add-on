@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image/jpeg"
@@ -59,6 +60,7 @@ func setup(t *testing.T) (*fakecam.Cam, string, string) {
 		go server.ServeTCP(tcp)
 		go server.ServeUDP(udp)
 		camAddr = tcp.Addr().String()
+		server.TCPPort = tcp.Addr().(*net.TCPAddr).Port
 		tsURL = httptest.NewServer(routes()).URL
 	})
 
@@ -402,4 +404,69 @@ func TestDiagnostics(t *testing.T) {
 	}
 	var out map[string]any
 	require.NoError(t, json.Unmarshal(b, &out))
+}
+
+// A camera with firmware 202506101423 from start to picture (#18): it says it is online by MQTT, gets
+// the address of its TCP server there, connects, and gives a snapshot
+func TestMQTTCamera(t *testing.T) {
+	_, _, url := setup(t)
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := free.Addr().String()
+	free.Close()
+	serveMQTT(addr, "", "", nil)
+
+	const uid = "5c000e00AB12"
+	str := func(s string) string { return string([]byte{0, byte(len(s))}) + s }
+	c, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	r := bufio.NewReader(c)
+	send := func(head byte, body string) {
+		b := []byte{head}
+		if len(body) > 127 {
+			b = append(b, byte(len(body)&0x7f)|0x80, byte(len(body)>>7))
+		} else {
+			b = append(b, byte(len(body)))
+		}
+		_, err := c.Write(append(b, body...))
+		require.NoError(t, err)
+	}
+	// next returns the JSON of the next message, other packets are skipped
+	next := func() (m map[string]any) {
+		for {
+			head, err := r.ReadByte()
+			require.NoError(t, err)
+			n, err := binary.ReadUvarint(r) // same format as the MQTT length
+			require.NoError(t, err)
+			b := make([]byte, n)
+			_, err = io.ReadFull(r, b)
+			require.NoError(t, err)
+			if head>>4 == 3 {
+				topic := string(b[2 : 2+int(b[1])])
+				require.Equal(t, "Naxclow/P2P/Users/Device/sub/"+uid, topic)
+				require.NoError(t, json.Unmarshal(b[2+int(b[1]):], &m))
+				return m
+			}
+		}
+	}
+	send(0x10, str("MQTT")+"\x04\x02\x00\x0a"+str(uid))
+	send(0x82, "\x00\x01"+str("Naxclow/P2P/Users/Device/sub/"+uid)+"\x00")
+	send(0x30, str("Naxclow/P2P/Users/Device/Status")+`{"device":"`+uid+`","token":"x","status": 1}`)
+	require.EqualValues(t, 216, next()["code"])
+	send(0x30, str("Naxclow/P2P/Users/Device/Info")+`{"devPower":100,"devicesCode":"`+uid+`","version":"202506101423"}`)
+	open := next()
+	require.EqualValues(t, 240, open["code"])
+
+	cam, err := fakecam.Dial(fmt.Sprintf("%s:%v", open["host"], open["tcpPort"]), uid)
+	require.NoError(t, err)
+	defer cam.Close()
+	require.Eventually(t, func() bool { return server.Get(uid) != nil }, 2*time.Second, 10*time.Millisecond)
+	res, err := http.Get(url + "/dev/" + uid + "/snapshot")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	_, err = jpeg.Decode(res.Body)
+	require.NoError(t, err)
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/hub"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/mqttspy"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
 	"github.com/rs/zerolog"
 )
@@ -112,12 +113,14 @@ func main() {
 	})
 
 	upstream := ""
+	var rewriteMQTT mqttspy.Rewrite
 	serveTCP, serveUDP := server.ServeTCP, server.ServeUDP
 	if *relay {
 		upstream = *mqttUpstream
 		trace := func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
 		data := &cloud.Data{Dial: cloud.Dial, Log: log, Trace: trace, Host: *host, Port: *camPort}
-		cloudHTTP = &cloud.HTTP{Dial: cloud.Dial, Log: log, Trace: trace, Rewrite: data.Rewrite}
+		cloudHTTP = &cloud.HTTP{Dial: cloud.Dial, Log: log, Trace: trace, Rewrite: data.RewriteHTTP}
+		rewriteMQTT = data.Rewrite
 		serveTCP, serveUDP = data.ServeTCP, data.ServeUDP
 		log.Warn().Str("mqtt_upstream", upstream).
 			Msg("[main] relay mode: cameras talk to the real Naxclow cloud through this server, no local video")
@@ -147,7 +150,7 @@ func main() {
 		go serveRTSP(ln)
 	}
 
-	serveMQTT(*mqttAddr, upstream, *mqttForward)
+	serveMQTT(*mqttAddr, upstream, *mqttForward, rewriteMQTT)
 
 	mux := routes()
 

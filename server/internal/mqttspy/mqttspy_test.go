@@ -93,11 +93,11 @@ func TestReply(t *testing.T) {
 	require.NoError(t, err)
 	defer ln.Close()
 	long := make([]byte, 200) // the length needs two bytes
-	go Serve(ln, zerolog.Nop(), func(string, map[string]any) {}, Options{Reply: func(topic string, _ []byte) (string, []byte) {
-		if topic != "up" {
-			return "", nil
+	go Serve(ln, zerolog.Nop(), func(string, map[string]any) {}, Options{Reply: func(e Event) []Message {
+		if e.Topic == "other" || e.ClientID != "cam" || e.Local == nil {
+			return nil
 		}
-		return "sub", long
+		return []Message{{"sub", long}}
 	}})
 	c, err := net.Dial("tcp", ln.Addr().String())
 	require.NoError(t, err)
@@ -111,5 +111,13 @@ func TestReply(t *testing.T) {
 	got := make([]byte, 3+5+200)
 	_, err = io.ReadFull(c, got)
 	require.NoError(t, err)
-	require.Equal(t, append([]byte{0x30, 0xCD, 0x01, 0, 3, 's', 'u', 'b'}, long...), got)
+	want := append([]byte{0x30, 0xCD, 0x01, 0, 3, 's', 'u', 'b'}, long...)
+	require.Equal(t, want, got)
+
+	_, _ = c.Write([]byte{0xC0, 0}) // a ping: the pong, then the message
+	_, err = io.ReadFull(c, make([]byte, 2))
+	require.NoError(t, err)
+	_, err = io.ReadFull(c, got)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }

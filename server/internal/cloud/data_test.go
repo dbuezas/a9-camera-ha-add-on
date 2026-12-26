@@ -81,7 +81,7 @@ func TestDataRelay(t *testing.T) {
 
 	// 1. the API answer
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write(d.Rewrite(r, []byte(`{"code":200,"data":{"tcpPort":`+strconv.Itoa(realPort)+`,"domain":"v720.naxclow.com","host":"real.example"}}`)))
+		_, _ = w.Write(d.RewriteHTTP(r, []byte(`{"code":200,"data":{"tcpPort":`+strconv.Itoa(realPort)+`,"domain":"v720.naxclow.com","host":"real.example"}}`)))
 	}))
 	defer api.Close()
 	res, err := http.Post(api.URL, "", nil)
@@ -134,5 +134,5 @@ func TestDataRelay(t *testing.T) {
 func TestRewriteOnlyServerAddress(t *testing.T) {
 	d := &Data{Port: 6123, Log: zerolog.Nop()}
 	in := []byte(`{"code":200,"data":{"userInfo_state":1}}`)
-	require.Equal(t, in, d.Rewrite(httptest.NewRequest("POST", "/", nil), in))
+	require.Equal(t, in, d.RewriteHTTP(httptest.NewRequest("POST", "/", nil), in))
 }
