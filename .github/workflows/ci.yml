@@ -31,7 +31,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - run: pip install pytest-homeassistant-custom-component PyTurboJPEG
+      # habluetooth 10 breaks the bluetooth fixture of pytest-homeassistant-custom-component 0.13.375
+      - run: pip install pytest-homeassistant-custom-component PyTurboJPEG "habluetooth<10"
       - run: pytest -q
 
   hassfest:
