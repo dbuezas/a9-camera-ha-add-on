@@ -110,9 +110,9 @@ func Sniff(src io.Reader, dst io.Writer, level *atomic.Uint32, change func([]byt
 				}
 			}
 		}
+		emit(rec) // before the write: the answer could be recorded first otherwise
 		if _, err = dst.Write(raw); err != nil {
 			return err
 		}
-		emit(rec)
 	}
 }
