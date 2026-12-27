@@ -12,6 +12,7 @@ import (
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/mqttspy"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
 )
 
 // version is set at build time (-ldflags "-X main.version=...")
@@ -54,16 +55,9 @@ func serveMQTT(addr, upstream, forward string, rewrite mqttspy.Rewrite) {
 			return
 		}
 		err := mqttspy.Serve(ln, log, trace, mqttspy.Options{
-			Forward:   forward,
-			IsCamera:  func(id, _ string) bool { return server.Known(id) },
-			OnPublish: server.HandleMQTT,
-			Reply: func(e mqttspy.Event) []mqttspy.Message {
-				var out []mqttspy.Message
-				for _, m := range server.ReplyMQTT(e.ClientID, e.Local, e.Topic, e.Payload) {
-					out = append(out, mqttspy.Message(m))
-				}
-				return out
-			},
+			Forward:  forward,
+			IsCamera: func(id, _ string) bool { return server.Known(id) },
+			OnEvent:  func(e mqttspy.Event) { server.HandleMQTT(a9.MQTTEvent(e)) },
 		})
 		log.Warn().Err(err).Msg("[main] mqtt")
 	}()

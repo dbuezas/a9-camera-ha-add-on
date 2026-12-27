@@ -81,8 +81,8 @@ func TestIsCameraByWill(t *testing.T) {
 }
 
 func TestOnPublish(t *testing.T) {
-	var topic, payload string
-	opt := Options{OnPublish: func(tp string, p []byte) { topic, payload = tp, string(p) }}
+	got := make(chan Event, 1)
+	opt := Options{OnEvent: func(e Event) { got <- e }}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer ln.Close()
@@ -97,6 +97,7 @@ func TestOnPublish(t *testing.T) {
 	ack := make([]byte, 8)
 	_, err = io.ReadFull(c, ack) // CONNACK and PUBACK
 	require.NoError(t, err)
-	require.Equal(t, "Naxclow/P2P/Users/Device/Info", topic)
-	require.Equal(t, `{"devPower":80}`, payload)
+	e := <-got
+	require.Equal(t, "Naxclow/P2P/Users/Device/Info", e.Topic)
+	require.Equal(t, `{"devPower":80}`, string(e.Payload))
 }

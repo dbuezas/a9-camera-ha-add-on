@@ -93,11 +93,10 @@ func TestReply(t *testing.T) {
 	require.NoError(t, err)
 	defer ln.Close()
 	long := make([]byte, 200) // the length needs two bytes
-	go Serve(ln, zerolog.Nop(), func(string, map[string]any) {}, Options{Reply: func(e Event) []Message {
-		if e.Topic == "other" || e.ClientID != "cam" || e.Local == nil {
-			return nil
+	go Serve(ln, zerolog.Nop(), func(string, map[string]any) {}, Options{OnEvent: func(e Event) {
+		if e.Topic != "other" && e.ClientID == "cam" && e.Local != nil {
+			e.Send("sub", long)
 		}
-		return []Message{{"sub", long}}
 	}})
 	c, err := net.Dial("tcp", ln.Addr().String())
 	require.NoError(t, err)

@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -28,6 +29,7 @@ const (
 	statsInterval   = 10 * time.Second
 	// base info holds the battery level, so ask for it from time to time
 	infoInterval = time.Minute
+	sampleInterval = 5 * time.Second
 )
 
 // Subscriber gets the media of a camera. Callbacks are called from the network goroutine
@@ -58,7 +60,9 @@ type Device struct {
 
 	lastFrame   []byte
 	lastFrameAt time.Time
+	closedAt    time.Time // end of the last stream
 
+	reopen    atomic.Bool // closed by Server.Reopen
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -78,6 +82,7 @@ type session struct {
 	asm       assembler
 	packets   int // media packets, for the stats log
 	statsAt   time.Time
+	sampleAt  time.Time // last frame given to OnSample
 }
 
 func newDevice(s *Server, uid string, conn net.Conn) *Device {
@@ -236,6 +241,7 @@ func (d *Device) Unsubscribe(sub *Subscriber) {
 	if stopped {
 		close(d.session.stop)
 		d.session = nil
+		d.closedAt = time.Now()
 		d.log.Debug().Msg("[a9] stop stream")
 		d.forward(Obj{{"code", FwdCloseAV}})
 	}
@@ -278,6 +284,13 @@ func (d *Device) requestNAT(s *session) {
 		{"cliNatIp", "255.255.255.255"},
 		{"cliNatPort", 0},
 	}))
+}
+
+// closing tells if a stream ended a moment ago and no new one started
+func (d *Device) closing() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.session == nil && time.Since(d.closedAt) < closeWait
 }
 
 // waitingUDP tells if the camera was asked for a data channel and did not probe it yet
@@ -464,7 +477,14 @@ func (d *Device) handleUDP(addr *net.UDPAddr, pkt *Packet) {
 			s.switched = true
 		}
 		subs := slices.Clone(d.subs)
+		sample := d.srv.OnSample != nil && time.Since(s.sampleAt) >= sampleInterval
+		if sample {
+			s.sampleAt = time.Now()
+		}
 		d.mu.Unlock()
+		if sample {
+			d.srv.OnSample(d, frame)
+		}
 		if videoOnly {
 			d.forward(Obj{{"code", FwdOpenV}})
 		}

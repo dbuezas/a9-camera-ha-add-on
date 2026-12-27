@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
@@ -46,10 +47,8 @@ type Options struct {
 	// takes port 1883, and the Mosquitto add-on moves to another port. Empty: no forwarding.
 	Forward  string
 	IsCamera func(clientID, willTopic string) bool
-	// OnPublish gets each message a camera publishes
-	OnPublish func(topic string, payload []byte)
-	// Reply returns the messages to send to a client after each packet it published and each ping
-	Reply func(Event) []Message
+	// OnEvent gets each message a camera publishes and each of its pings
+	OnEvent func(Event)
 }
 
 // Event is something a client sent. Topic is "" for a ping.
@@ -58,12 +57,8 @@ type Event struct {
 	Local    net.Addr // the address of this machine the client connected to
 	Topic    string
 	Payload  []byte
-}
-
-// Message is one to publish to a client
-type Message struct {
-	Topic   string
-	Payload []byte
+	// Send publishes a message to this client. It may be called at any time, from any goroutine.
+	Send func(topic string, payload []byte)
 }
 
 func Serve(ln net.Listener, log zerolog.Logger, trace Trace, opt Options) error {
@@ -82,7 +77,15 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 	log = log.With().Str("addr", addr).Logger()
 
 	r := bufio.NewReader(conn)
-	level := byte(4) // MQTT 3.1.1 until CONNECT says otherwise
+	level := byte(4)  // MQTT 3.1.1 until CONNECT says otherwise
+	var mu sync.Mutex // one packet at a time
+	write := func(b []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, err := conn.Write(b)
+		return err
+	}
 	first := true
 	clientID := ""
 	for {
@@ -122,27 +125,30 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 		if typ == typeConnect {
 			clientID, _ = rec["client_id"].(string)
 		}
-		event := Event{ClientID: clientID, Local: conn.LocalAddr()}
-		notify := typ == typePingreq
-		if typ == typePublish {
-			event.Topic, _ = rec["topic"].(string)
-			event.Payload, notify = publishPayload(flags, body, level)
-			if notify && opt.OnPublish != nil {
-				opt.OnPublish(event.Topic, event.Payload)
-			}
-		}
 		if reply != nil {
-			if _, err = conn.Write(reply); err != nil {
+			if err = write(reply); err != nil {
 				return
 			}
 		}
-		if notify && opt.Reply != nil {
-			for _, m := range opt.Reply(event) {
-				trace(addr, map[string]any{"packet": "publish", "from": "server", "topic": m.Topic, "payload": string(m.Payload)})
-				log.Info().Str("topic", m.Topic).Str("payload", string(m.Payload)).Msg("[mqtt] sent")
-				if _, err = conn.Write(publish(m.Topic, m.Payload, level)); err != nil {
-					return
+		if (typ == typePublish || typ == typePingreq) && opt.OnEvent != nil {
+			l := level
+			event := Event{ClientID: clientID, Local: conn.LocalAddr(), Send: func(topic string, payload []byte) {
+				rec := map[string]any{"packet": "publish", "from": "server", "topic": topic, "payload": string(payload)}
+				ev := log.Info()
+				if err := write(publish(topic, payload, l)); err != nil {
+					rec["error"] = err.Error()
+					ev = log.Warn().Err(err)
 				}
+				trace(addr, rec)
+				ev.Str("topic", topic).Str("payload", string(payload)).Msg("[mqtt] sent")
+			}}
+			ok := true
+			if typ == typePublish {
+				event.Topic, _ = rec["topic"].(string)
+				event.Payload, ok = publishPayload(flags, body, level)
+			}
+			if ok {
+				opt.OnEvent(event)
 			}
 		}
 		if typ == typeDisconnect {

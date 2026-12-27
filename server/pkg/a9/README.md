@@ -19,7 +19,8 @@ camera                                server
 ```
 
 Firmware 202506101423 never asks `getA9ConfCheck`. It gets the address by MQTT (port 1883), seen in a
-capture of the real cloud (#18). What it says on the TCP connection after that is not captured yet.
+capture of the real cloud (#18). After that the TCP and UDP part is
+the same as above, but it ends the TCP connection about 6 s after each stream and needs a new code 240.
 
 ```
 camera                                server

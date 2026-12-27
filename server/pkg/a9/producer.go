@@ -55,7 +55,7 @@ func audioTS(next, now uint32, samples int) uint32 {
 // Dial opens a producer for "a9:UID" or "a9://UID"
 func (s *Server) Dial(rawURL string) (core.Producer, error) {
 	uid := strings.TrimPrefix(strings.TrimPrefix(rawURL, "a9:"), "//")
-	dev := s.Get(uid)
+	dev := s.deviceForStream(uid)
 	if dev == nil {
 		return nil, ErrNotConnected
 	}

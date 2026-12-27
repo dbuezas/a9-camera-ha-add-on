@@ -23,6 +23,9 @@ type Cam struct {
 	Frames [][]byte
 	// DropFragment drops this fragment index of every frame (-1: none)
 	DropFragment int
+	// EndAfterStream ends the TCP connection this long after a stream, like firmware 202506101423.
+	// In nanoseconds, 0: stays connected.
+	EndAfterStream atomic.Int64
 
 	tcp net.Conn
 	srv string
@@ -172,6 +175,9 @@ func (c *Cam) readTCP() {
 				c.mu.Lock()
 				c.stopStreaming()
 				c.mu.Unlock()
+				if d := c.EndAfterStream.Load(); d > 0 {
+					time.AfterFunc(time.Duration(d), c.Close)
+				}
 			case a9.FwdRetransmission:
 			default:
 				// a real camera applies the setting and echoes the command

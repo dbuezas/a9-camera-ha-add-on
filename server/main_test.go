@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/jpeg"
 	"io"
 	"mime/multipart"
@@ -43,6 +44,7 @@ func setup(t *testing.T) (*fakecam.Cam, string, string) {
 		log = zerolog.Nop()
 		server = a9.NewServer()
 		server.OnUpdate = bus.publish
+		server.OnSample = sampleFrame
 		server.OnTrace = func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
 		streams = hub.New(func(name string) (core.Producer, error) { return server.Dial("a9:" + name) })
 
@@ -469,4 +471,84 @@ func TestMQTTCamera(t *testing.T) {
 	require.Equal(t, 200, res.StatusCode)
 	_, err = jpeg.Decode(res.Body)
 	require.NoError(t, err)
+}
+
+// A grayscale frame must arrive as a good picture by RTSP, players showed black (#18)
+func TestRTSPGray(t *testing.T) {
+	cam, uid, _ := setup(t)
+	img := image.NewGray(image.Rect(0, 0, 320, 240))
+	for i := range img.Pix {
+		img.Pix[i] = uint8(i % 320 * 3 / 4)
+	}
+	var buf bytes.Buffer
+	require.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95}))
+	cam.Frames = [][]byte{buf.Bytes()}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go serveRTSP(ln)
+	defer func(p int, d time.Duration) { rtspPort, checkRTSP = p, d }(rtspPort, checkRTSP)
+	rtspPort, checkRTSP = ln.Addr().(*net.TCPAddr).Port, time.Second
+
+	rec := map[string]any{}
+	pullRTSP(uid, rec)
+	require.Nil(t, rec["error"])
+	require.Greater(t, rec["frames"], 3)
+	last := rec["last_frame"].(map[string]any)
+	require.Nil(t, last["decode_error"])
+	require.Equal(t, 3, last["components"])
+	require.InDelta(t, 119, last["brightness"], 3)
+	require.InDelta(t, 0, last["color"], 0.5)
+}
+
+// The Test button: every step gets pictures, the infrared goes back to what it was
+func TestCheck(t *testing.T) {
+	cam, uid, url := setup(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go serveRTSP(ln)
+	defer func(p int, a, b, c time.Duration) { rtspPort, checkLive, checkRTSP, checkIdle = p, a, b, c }(rtspPort, checkLive, checkRTSP, checkIdle)
+	rtspPort = ln.Addr().(*net.TCPAddr).Port
+	checkLive, checkRTSP, checkIdle = time.Second, time.Second, 200*time.Millisecond
+
+	before, _ := diags.Snapshot()
+	res, err := http.Post(url+"/api/devices/"+uid+"/check", "", nil)
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 204, res.StatusCode)
+	res, err = http.Post(url+"/api/devices/"+uid+"/check", "", nil)
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 409, res.StatusCode)
+	require.Eventually(t, func() bool {
+		res, err := http.Get(url + "/api/check")
+		require.NoError(t, err)
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return string(b) == `{"step":""}`
+	}, 20*time.Second, 50*time.Millisecond)
+
+	after, _ := diags.Snapshot()
+	var steps []string
+	frames := 0
+	for _, e := range after[len(before):] {
+		rec := e.Data.(map[string]any)
+		if e.Kind == "frame" {
+			frames++
+		}
+		if e.Kind != "check" {
+			continue
+		}
+		steps = append(steps, rec["step"].(string))
+		require.Nil(t, rec["error"], rec["step"])
+		if rec["step"] != "idle" && rec["skipped"] == nil {
+			require.NotZero(t, rec["frames"], rec["step"])
+			require.Nil(t, rec["last_frame"].(map[string]any)["decode_error"])
+		}
+	}
+	require.Equal(t, []string{"snapshot", "live right after a snapshot", "live with infrared 1", "live with infrared 0", "rtsp", "reconnect at once after a stream", "idle"}, steps)
+	require.GreaterOrEqual(t, frames, 5)
+	require.EqualValues(t, 1, (<-cam.Commands)["IrLed"])
+	require.EqualValues(t, 0, (<-cam.Commands)["IrLed"])
 }
