@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.3.0
+
+- New: support for firmware that gets the address of its video server only by MQTT (#18), seen with
+  `202506101423`. These cameras never connected before. Turn on `mqtt_broker` for them, see the MQTT
+  section of the documentation.
+- New: **Test** button for each camera in the add-on page. It uses the camera for about 2 minutes
+  (snapshot, live view, infrared, RTSP) and downloads the diagnostics file with the results.
+- Fix: the RTSP picture stayed black in GNOME Videos and other GStreamer players when the camera sends
+  no audio (Audio off, or a camera without microphone). They now get silence.
+- Diagnostics: facts about the pictures (size, format, brightness, color, never the picture itself),
+  audio packets per stream, and what RTSP players ask for. The same hidden value has the same number
+  everywhere in the file.
+
 ## 3.2.0
 
 - New: **Motion** sensor in the integration, on for 30 s after each alert of the camera (#19). Only

@@ -10,6 +10,7 @@ import (
 
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/mqttspy"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
 )
 
 // version is set at build time (-ldflags "-X main.version=...")
@@ -47,9 +48,9 @@ func serveMQTT(addr, forward string) {
 	go func() {
 		trace := func(a string, rec map[string]any) { diags.Add("mqtt", a, rec) }
 		err := mqttspy.Serve(ln, log, trace, mqttspy.Options{
-			Forward:   forward,
-			IsCamera:  func(id, _ string) bool { return server.Known(id) },
-			OnPublish: server.HandleMQTT,
+			Forward:  forward,
+			IsCamera: func(id, _ string) bool { return server.Known(id) },
+			OnEvent:  func(e mqttspy.Event) { server.HandleMQTT(a9.MQTTEvent(e)) },
 		})
 		log.Warn().Err(err).Msg("[main] mqtt")
 	}()
@@ -72,8 +73,9 @@ func apiDiagnostics(w http.ResponseWriter, _ *http.Request) {
 		devices = append(devices, toJSON(d))
 	}
 	events, logs := diags.Snapshot()
+	hide := diag.NewLabels()
 	for i, l := range logs {
-		logs[i] = diag.RedactString(l)
+		logs[i] = hide.RedactString(l)
 	}
 	listenMu.Lock()
 	ls := map[string]string{}
@@ -88,8 +90,8 @@ func apiDiagnostics(w http.ResponseWriter, _ *http.Request) {
 		"time":    time.Now().Format(time.RFC3339),
 		"options": opts,
 		"listen":  ls,
-		"devices": diag.Redact(devices),
-		"events":  diag.Redact(events),
+		"devices": hide.Redact(devices),
+		"events":  hide.Redact(events),
 		"log":     logs,
 	}
 

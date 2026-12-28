@@ -3,14 +3,40 @@ package diag
 import (
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
 const hidden = "***"
+
+// Labels gives each hidden value a number: "***3" is the same value everywhere in one file, so a
+// reader sees where a camera repeats a token, but not the token. A nil *Labels only writes "***".
+type Labels struct{ n map[string]int }
+
+func NewLabels() *Labels { return &Labels{n: map[string]int{}} }
+
+func (l *Labels) hide(v string) string {
+	if l == nil {
+		return hidden
+	}
+	v = strings.Trim(v, `"\\`)
+	if l.n[v] == 0 {
+		l.n[v] = len(l.n) + 1
+	}
+	return hidden + strconv.Itoa(l.n[v])
+}
+
+func (l *Labels) publicIP(ip string) string {
+	if l == nil {
+		return "<public-ip>"
+	}
+	return "<public-ip" + strings.TrimPrefix(l.hide(ip), hidden) + ">"
+}
 
 const jsonSecrets = `token|random|pwd|pass|secret|sign|ssid|auth|key|userid|user_id|username|wifi`
 
@@ -49,7 +75,10 @@ var (
 // Redact returns a copy of v (anything that encodes to JSON) with private data hidden:
 // secrets (by key name), public IPs, the end of MAC addresses and the middle of camera UIDs.
 // Local IPs stay, they help and are not private.
-func Redact(v any) any {
+func Redact(v any) any { return (*Labels)(nil).Redact(v) }
+
+// Redact is like the function Redact, with labels
+func (l *Labels) Redact(v any) any {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return hidden
@@ -58,55 +87,58 @@ func Redact(v any) any {
 	if json.Unmarshal(b, &g) != nil {
 		return hidden
 	}
-	return redactValue(g)
+	return l.redactValue(g)
 }
 
-func redactValue(v any) any {
+func (l *Labels) redactValue(v any) any {
 	switch v := v.(type) {
 	case map[string]any:
 		for k, x := range v {
 			if isSecretKey(k) && x != nil && x != "" {
-				v[k] = hidden
+				v[k] = l.hide(fmt.Sprint(x))
 			} else {
-				v[k] = redactValue(x)
+				v[k] = l.redactValue(x)
 			}
 		}
 		return v
 	case []any:
 		for i, x := range v {
-			v[i] = redactValue(x)
+			v[i] = l.redactValue(x)
 		}
 		return v
 	case string:
-		return RedactString(v)
+		return l.RedactString(v)
 	}
 	return v
 }
 
 // RedactString hides private data in free text: log lines, MQTT payloads, URLs.
 // Text that is a JSON object is redacted by key, like Redact.
-func RedactString(s string) string {
+func RedactString(s string) string { return (*Labels)(nil).RedactString(s) }
+
+// RedactString is like the function RedactString, with labels
+func (l *Labels) RedactString(s string) string {
 	if t := strings.TrimSpace(s); strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
 		var g any
 		if json.Unmarshal([]byte(t), &g) == nil {
 			var b strings.Builder
 			enc := json.NewEncoder(&b)
 			enc.SetEscapeHTML(false)
-			_ = enc.Encode(redactValue(g))
+			_ = enc.Encode(l.redactValue(g))
 			return strings.TrimSuffix(b.String(), "\n")
 		}
 	}
-	s = HideSecrets(s)
+	s = l.hideSecrets(s)
 	s = reMAC.ReplaceAllStringFunc(s, func(m string) string { return m[:8] + ":**:**:**" })
 	s = reIPv4.ReplaceAllStringFunc(s, func(m string) string {
 		if isPublic(m) {
-			return "<public-ip>"
+			return l.publicIP(m)
 		}
 		return m
 	})
 	s = reIPv6.ReplaceAllStringFunc(s, func(m string) string {
 		if isPublic(m) {
-			return "<public-ip>"
+			return l.publicIP(m)
 		}
 		return m
 	})
@@ -121,20 +153,28 @@ func RedactString(s string) string {
 }
 
 // HideSecrets hides tokens, passwords and WiFi names in a log line. Camera IDs and IPs stay.
-func HideSecrets(s string) string {
+func HideSecrets(s string) string { return (*Labels)(nil).hideSecrets(s) }
+
+func (l *Labels) hideSecrets(s string) string {
 	hide := func(re *regexp.Regexp, quote string) {
 		s = re.ReplaceAllStringFunc(s, func(m string) string {
 			sub := re.FindStringSubmatch(m)
 			if strings.HasPrefix(sub[2], quote) {
-				return sub[1] + quote + hidden + quote
+				return sub[1] + quote + l.hide(sub[2]) + quote
 			}
-			return sub[1] + hidden
+			return sub[1] + l.hide(sub[2])
 		})
 	}
 	hide(reJSONKey, `"`)
 	hide(reJSONKeyEsc, `\"`)
-	s = reQuery.ReplaceAllString(s, "$1="+hidden)
-	return reField.ReplaceAllString(s, "$1:"+hidden)
+	s = reQuery.ReplaceAllStringFunc(s, func(m string) string {
+		sub := reQuery.FindStringSubmatch(m)
+		return sub[1] + "=" + l.hide(sub[2])
+	})
+	return reField.ReplaceAllStringFunc(s, func(m string) string {
+		sub := reField.FindStringSubmatch(m)
+		return sub[1] + ":" + l.hide(sub[2])
+	})
 }
 
 // Writer hides secrets in each line written to W, so a log copied from the add-on page has none

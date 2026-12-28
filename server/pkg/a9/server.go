@@ -37,6 +37,10 @@ type Server struct {
 	// and the first TCP packet. For diagnostics. It must not block.
 	OnTrace func(kind, addr string, data map[string]any)
 
+	// OnSample, if set, gets the first frame of each stream and one per minute. For
+	// diagnostics. It must not block.
+	OnSample func(d *Device, jpeg []byte)
+
 	mu      sync.Mutex
 	devices map[string]*Device // by UID
 	udp     *net.UDPConn
@@ -143,13 +147,16 @@ func (s *Server) handleTCP(conn net.Conn) {
 
 	s.unregister(dev)
 	dev.close()
-	dev.notify()
+	s.offline(dev)
 }
 
 func (s *Server) register(dev *Device) {
 	s.mu.Lock()
 	old := s.devices[dev.UID]
 	s.devices[dev.UID] = dev
+	if c := s.cams[dev.UID]; c != nil && dev.lastFrame == nil {
+		dev.lastFrame, dev.lastFrameAt = c.frame, c.frameAt
+	}
 	s.mu.Unlock()
 
 	if old != nil {

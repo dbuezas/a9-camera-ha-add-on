@@ -46,6 +46,13 @@ const (
 	CodeForward      = 301 // command wrapper, "content" holds the real command
 )
 
+// MQTT "code" values (newer firmware, #18)
+const (
+	CodeTime    = 216 // server -> device
+	CodeOpenReq = 240 // server -> device: connect to this TCP server
+	CodeOpenRsp = 241 // device -> server
+)
+
 // Forwarded command codes (inside CodeForward "content")
 const (
 	FwdCloseAV        = 0

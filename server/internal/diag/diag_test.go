@@ -86,3 +86,18 @@ func TestText(t *testing.T) {
 	require.Equal(t, "hex:0001ff", Text([]byte{0, 1, 255}))
 	require.True(t, strings.HasSuffix(Text(make([]byte, maxText+1)), "…(cut)"))
 }
+
+// With labels, the same secret has the same number everywhere, and no secret is left
+func TestLabels(t *testing.T) {
+	l := NewLabels()
+	a := l.RedactString(`{"token":"aaa111","random":"RRR"}`)
+	b := l.RedactString(`POST /x?token=aaa111&random=RRR`)
+	c := l.RedactString(`{"pwd":"\"aaa111\"","ip":"8.8.4.4"}`)
+	n := l.hide("aaa111")
+	require.Contains(t, a, `"token":"`+n+`"`)
+	require.Contains(t, b, "token="+n+"&")
+	require.Contains(t, c, `"pwd":"`+n+`"`)
+	require.NotContains(t, a+b+c, "aaa111")
+	require.NotContains(t, a+b+c, "RRR")
+	require.NotContains(t, a+b+c, "8.8.4.4")
+}

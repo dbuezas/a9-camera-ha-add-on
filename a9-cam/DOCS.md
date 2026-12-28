@@ -76,8 +76,12 @@ Version 3 is a rewrite in Go. It does not use Python or FFmpeg anymore.
 ## MQTT
 
 Some cameras with newer firmware (2025 and later) connect to an MQTT broker on port 1883. Without
-one they restart about every 50 seconds. This add-on has its own small broker for them. It is off by
-default, because Mosquitto uses the same port.
+one they restart about every 50 seconds, or never show up in this add-on, because they get the address
+of their video server by MQTT (firmware `202506101423`). This add-on has its own small broker for them.
+It is off by default, because Mosquitto uses the same port.
+
+The firmware `202506101423` needs about 6 seconds after each stream before it can start a new one, so
+the picture may take that long when you open it again.
 
 **Without the Mosquitto add-on:** turn on `mqtt_broker` and restart this add-on.
 

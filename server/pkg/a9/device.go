@@ -25,9 +25,10 @@ const (
 	watchdogTimeout = 5 * time.Second
 	// natBusyRetries limits the retries when the camera is still closing the previous data channel
 	natBusyRetries = 10
-	statsInterval   = 10 * time.Second
+	statsInterval  = 10 * time.Second
 	// base info holds the battery level, so ask for it from time to time
-	infoInterval = time.Minute
+	infoInterval   = time.Minute
+	sampleInterval = time.Minute
 )
 
 // Subscriber gets the media of a camera. Callbacks are called from the network goroutine
@@ -58,6 +59,7 @@ type Device struct {
 
 	lastFrame   []byte
 	lastFrameAt time.Time
+	closedAt    time.Time // end of the last stream
 
 	done      chan struct{}
 	closeOnce sync.Once
@@ -77,7 +79,9 @@ type session struct {
 	acking    bool
 	asm       assembler
 	packets   int // media packets, for the stats log
+	audio     int // those with audio
 	statsAt   time.Time
+	sampleAt  time.Time // last frame given to OnSample
 }
 
 func newDevice(s *Server, uid string, conn net.Conn) *Device {
@@ -234,9 +238,11 @@ func (d *Device) Unsubscribe(sub *Subscriber) {
 	}
 	stopped := len(d.subs) == 0 && d.session != nil
 	if stopped {
-		close(d.session.stop)
+		s := d.session
+		close(s.stop)
 		d.session = nil
-		d.log.Debug().Msg("[a9] stop stream")
+		d.closedAt = time.Now()
+		d.log.Debug().Int("frames", s.asm.Frames).Int("audio", s.audio).Msg("[a9] stop stream")
 		d.forward(Obj{{"code", FwdCloseAV}})
 	}
 	d.mu.Unlock()
@@ -280,6 +286,13 @@ func (d *Device) requestNAT(s *session) {
 	}))
 }
 
+// closing tells if a stream ended a moment ago and no new one started
+func (d *Device) closing() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.session == nil && time.Since(d.closedAt) < closeWait
+}
+
 // waitingUDP tells if the camera was asked for a data channel and did not probe it yet
 func (d *Device) waitingUDP() bool {
 	d.mu.Lock()
@@ -317,12 +330,12 @@ func (d *Device) runSession(s *session) {
 		}
 		if time.Since(s.statsAt) >= statsInterval {
 			d.log.Debug().Int("frames", s.asm.Frames).Int("dropped", s.asm.Dropped).
-				Int("packets", s.packets).Msg("[a9] stats")
+				Int("packets", s.packets).Int("audio", s.audio).Msg("[a9] stats")
 			s.statsAt = time.Now()
 		}
 		if time.Since(last) > watchdogTimeout {
 			d.log.Warn().Int("frames", s.asm.Frames).Int("dropped", s.asm.Dropped).
-				Int("packets", s.packets).Msg("[a9] no video, restarting the data channel")
+				Int("packets", s.packets).Int("audio", s.audio).Msg("[a9] no video, restarting the data channel")
 			d.requestNAT(s)
 		}
 		d.mu.Unlock()
@@ -464,7 +477,14 @@ func (d *Device) handleUDP(addr *net.UDPAddr, pkt *Packet) {
 			s.switched = true
 		}
 		subs := slices.Clone(d.subs)
+		sample := d.srv.OnSample != nil && time.Since(s.sampleAt) >= sampleInterval
+		if sample {
+			s.sampleAt = time.Now()
+		}
 		d.mu.Unlock()
+		if sample {
+			d.srv.OnSample(d, frame)
+		}
 		if videoOnly {
 			d.forward(Obj{{"code", FwdOpenV}})
 		}
@@ -480,6 +500,7 @@ func (d *Device) handleUDP(addr *net.UDPAddr, pkt *Packet) {
 			break
 		}
 		s.packets++
+		s.audio++
 		s.pids = append(s.pids, pkt.PkgID)
 		if !d.srv.settings.get(d.UID).Audio {
 			break // late packets after turning audio off

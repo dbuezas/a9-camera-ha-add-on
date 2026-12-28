@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
-      - run: go test -skip 'TestRTSP$' -race ./... && go test -run 'TestRTSP$' .
+      - run: go test -skip '^(TestRTSP|TestRTSPAudioOff|TestCheck)$' -race ./... && go test -run '^(TestRTSP|TestRTSPAudioOff|TestCheck)$' .
         working-directory: server
 
   binaries:

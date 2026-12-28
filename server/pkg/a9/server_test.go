@@ -10,11 +10,14 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/fakecam"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
+	"github.com/pion/rtp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -385,7 +388,7 @@ func TestMQTTInfo(t *testing.T) {
 	require.Eventually(t, func() bool { return dev.Info()["version"] != nil }, 2*time.Second, 10*time.Millisecond)
 	require.EqualValues(t, 100, dev.Info()["devPower"])
 
-	srv.HandleMQTT(a9.MQTTInfoTopic, []byte(`{"devPower":55,"pirGrade":2,"devicesCode":"0800c0035826","token":"abc","random":"XYZ"}`))
+	srv.HandleMQTT(a9.MQTTEvent{Topic: a9.MQTTInfoTopic, Payload: []byte(`{"devPower":55,"pirGrade":2,"devicesCode":"0800c0035826","token":"abc","random":"XYZ"}`)})
 	info := dev.Info()
 	require.EqualValues(t, 55, info["devPower"])
 	require.EqualValues(t, 2, info["pirGrade"])
@@ -394,7 +397,7 @@ func TestMQTTInfo(t *testing.T) {
 	require.NotContains(t, info, "random")
 	require.NotContains(t, info, "devicesCode")
 
-	srv.HandleMQTT("Naxclow/P2P/Users/Device/Status", []byte(`{"devicesCode":"0800c0035826","devPower":1}`))
+	srv.HandleMQTT(a9.MQTTEvent{Topic: "Naxclow/P2P/Users/Device/Status", Payload: []byte(`{"devicesCode":"0800c0035826","devPower":1}`)})
 	require.EqualValues(t, 55, dev.Info()["devPower"], "other topics are ignored")
 }
 
@@ -426,4 +429,142 @@ func TestAlertByIP(t *testing.T) {
 	res.Body.Close()
 	require.Equal(t, 200, res.StatusCode)
 	require.WithinDuration(t, time.Now(), dev.LastAlert(), 2*time.Second)
+}
+
+const (
+	mqttUID    = "5c000e001D88"
+	statusT    = "Naxclow/P2P/Users/Device/Status"
+	infoT      = "Naxclow/P2P/Users/Device/Info"
+	mqttOnline = `{"device":"5c000e001D88","token":"x","status": 1}`
+	mqttState  = `{"devicesCode":"5c000e001D88","sdCapacity":7,"token":"x"}`
+)
+
+// mqttClient publishes to the server and keeps what it gets
+func mqttClient(s *a9.Server, id string) (publish func(topic, payload string), got chan string) {
+	got = make(chan string, 10)
+	return func(topic, payload string) {
+		s.HandleMQTT(a9.MQTTEvent{
+			ClientID: id, Local: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1883}, Topic: topic, Payload: []byte(payload),
+			Send: func(topic string, b []byte) { got <- topic + " " + string(b) },
+		})
+	}, got
+}
+
+// The real cloud sends the time when a camera says it is online (#18)
+func TestMQTTTime(t *testing.T) {
+	publish, got := mqttClient(a9.NewServer(), mqttUID)
+	publish(statusT, mqttOnline)
+	require.Regexp(t, `^Naxclow/P2P/Users/Device/sub/5c000e001D88 \{"code":216,"ntpTimer":\d{10},"timeZone":-?\d+\}$`, <-got)
+	for _, p := range []string{`{"device":"5c000e001D88","status": 0}`, `{"status":1}`, `x`} {
+		publish(statusT, p)
+		require.Empty(t, got, p)
+	}
+}
+
+// Firmware 202506101423 learns its TCP server from MQTT and never asks getA9ConfCheck (#18)
+func TestMQTTOpen(t *testing.T) {
+	s, addr := startServer(t)
+
+	other, otherGot := mqttClient(s, "some-client")
+	other("", "")
+	require.Empty(t, otherGot, "a ping of a client that is no camera")
+
+	publish, got := mqttClient(s, mqttUID)
+	publish(infoT, mqttState)
+	require.Regexp(t, `^Naxclow/P2P/Users/Device/sub/5c000e001D88 \{"tcpPort":\d+,"uid":"5c000e001D88","code":240,`+
+		`"domain":"v720.naxclow.com","host":"127.0.0.1","pwd":"deadbeef","connectId":"[0-9a-f]{32}","userId":"10000001"\}$`, <-got)
+	publish("", "")
+	require.Empty(t, got, "not again before the camera had time to connect")
+
+	// the answer to it is not the state of the camera
+	publish(infoT, `{"code":241,"errStatus":0,"devicesCode":"5c000e001D88"}`)
+	cam, err := fakecam.Dial(addr, mqttUID)
+	require.NoError(t, err)
+	defer cam.Close()
+	require.EqualValues(t, 7, waitDevice(t, s, mqttUID).Info()["sdCapacity"])
+
+	// a restart does not wait for the retry time
+	cam.Close()
+	require.Eventually(t, func() bool { return s.Get(mqttUID) == nil }, 2*time.Second, 10*time.Millisecond)
+	publish("", "")
+	require.Empty(t, got, "it was connected for a moment only")
+	publish(statusT, mqttOnline)
+	require.Contains(t, <-got, `"code":216`)
+	publish(infoT, mqttState)
+	require.Contains(t, <-got, `"code":240`)
+
+	// it refuses while it still closes its last connection: asked again when it says that it is ready
+	publish(infoT, `{"code":241,"errStatus":1,"devicesCode":"5c000e001D88"}`)
+	publish("", "")
+	require.Empty(t, got, "not in a loop")
+	time.Sleep(3100 * time.Millisecond)
+	publish(infoT, mqttState)
+	require.Contains(t, <-got, `"code":240`)
+
+	// a camera that asks getA9ConfCheck does not need it
+	s.HandleAPI(httptest.NewRecorder(), httptest.NewRequest("POST", "/app/api/ApiServer/getA9ConfCheck?devicesCode=5c0015012C00", nil))
+	other, otherGot = mqttClient(s, "5c0015012C00")
+	other(infoT, `{"devicesCode":"5c0015012C00","devPower":100}`)
+	require.Empty(t, otherGot)
+}
+
+// Firmware 202506101423 ends its connection about 6 s after each stream. It is asked to come back at
+// once, and a stream opened in the meantime waits for it (#18).
+func TestMQTTStreamAfterStream(t *testing.T) {
+	s, addr := startServer(t)
+	var offline atomic.Int32
+	s.OnUpdate = func(d *a9.Device) {
+		if !d.Online() {
+			offline.Add(1)
+		}
+	}
+	got := make(chan string, 10)
+	event := a9.MQTTEvent{ClientID: mqttUID, Local: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}, Topic: infoT, Payload: []byte(mqttState)}
+	event.Send = func(_ string, b []byte) {
+		got <- string(b)
+		go func() { // the camera connects 20 ms after the message
+			cam, err := fakecam.Dial(addr, mqttUID)
+			if err == nil {
+				cam.EndAfterStream.Store(int64(6 * time.Second))
+				t.Cleanup(cam.Close)
+			}
+		}()
+	}
+	s.HandleMQTT(event)
+	require.Contains(t, <-got, `"code":240`)
+	first := waitDevice(t, s, mqttUID)
+
+	frame := func() {
+		asked := time.Now()
+		prod, err := s.Dial("a9:" + mqttUID)
+		require.NoError(t, err)
+		require.Less(t, time.Since(asked), 100*time.Millisecond, "RTSP players get their answer at once")
+		media := prod.GetMedias()[0]
+		track, err := prod.GetTrack(media, media.Codecs[0])
+		require.NoError(t, err)
+		frames := make(chan struct{}, 100)
+		sender := core.NewSender(media, track.Codec)
+		sender.Handler = func(*rtp.Packet) { frames <- struct{}{} }
+		sender.HandleRTP(track)
+		go func() { _ = prod.Start() }()
+		select {
+		case <-frames:
+		case <-time.After(9 * time.Second):
+			t.Fatal("no frame")
+		}
+		_ = prod.Stop()
+	}
+	frame()
+	require.Eventually(t, func() bool { return !first.Streaming() }, time.Second, 10*time.Millisecond)
+	start := time.Now()
+	frame() // right after the first one
+	require.InDelta(t, 6, time.Since(start).Seconds(), 1.5)
+	require.Contains(t, <-got, `"code":240`)
+	second := s.Get(mqttUID)
+	require.NotSame(t, first, second)
+	b, at := second.LastFrame()
+	require.NotEmpty(t, b)
+	require.WithinDuration(t, time.Now(), at, 2*time.Second)
+	require.Zero(t, offline.Load(), "it was gone for a moment only")
+
 }

@@ -6,7 +6,6 @@ import (
 	"embed"
 	"encoding/json"
 	"flag"
-	"io"
 	"net"
 	"net/http"
 	"os"
@@ -18,7 +17,6 @@ import (
 	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/AlexxIT/go2rtc/pkg/magic"
 	"github.com/AlexxIT/go2rtc/pkg/mjpeg"
-	"github.com/AlexxIT/go2rtc/pkg/rtsp"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/hub"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
@@ -32,6 +30,8 @@ var (
 	log     zerolog.Logger
 	server  *a9.Server
 	streams *hub.Hub
+
+	rtspPort int // 0: off
 )
 
 func main() {
@@ -90,6 +90,7 @@ func main() {
 	server.Host = *host
 	server.OnUpdate = bus.publish
 	server.OnTrace = func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
+	server.OnSample = sampleFrame
 	server.SettingsPath = *settingsPath
 	server.LoadSettings()
 
@@ -118,6 +119,7 @@ func main() {
 		if err != nil {
 			log.Fatal().Err(err).Msg("[main] rtsp")
 		}
+		rtspPort = ln.Addr().(*net.TCPAddr).Port
 		go serveRTSP(ln)
 	}
 
@@ -158,6 +160,8 @@ func routes() *http.ServeMux {
 	mux.HandleFunc("POST /api/devices/{uid}/command", apiCommandJSON)
 	mux.HandleFunc("POST /api/devices/{uid}/refresh", apiRefresh)
 	mux.HandleFunc("POST /api/devices/{uid}/settings", apiSettings)
+	mux.HandleFunc("POST /api/devices/{uid}/check", apiCheck)
+	mux.HandleFunc("GET /api/check", apiCheckState)
 	mux.HandleFunc("GET /api/diagnostics", apiDiagnostics)
 	mux.HandleFunc("/", apiUnknown)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
@@ -292,51 +296,4 @@ func apiCommand(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(cmd)
-}
-
-func serveRTSP(ln net.Listener) {
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		go handleRTSP(rtsp.NewServer(conn))
-	}
-}
-
-func handleRTSP(conn *rtsp.Conn) {
-	var stream *hub.Stream
-
-	conn.Listen(func(msg any) {
-		if msg != rtsp.MethodDescribe || len(conn.URL.Path) < 2 {
-			return
-		}
-		name := conn.URL.Path[1:]
-		conn.SessionName = "a9-cam"
-		conn.Medias = []*core.Media{
-			{Kind: core.KindVideo, Direction: core.DirectionSendonly, Codecs: []*core.Codec{{Name: core.CodecJPEG}}},
-			{Kind: core.KindAudio, Direction: core.DirectionSendonly, Codecs: []*core.Codec{{Name: core.CodecPCMA}}},
-		}
-		s := streams.Get(name)
-		if err := s.AddConsumer(conn); err != nil {
-			log.Debug().Err(err).Str("uid", name).Msg("[rtsp]")
-			return
-		}
-		stream = s
-		log.Debug().Str("uid", name).Str("addr", conn.Connection.RemoteAddr).Msg("[rtsp] start")
-	})
-
-	if err := conn.Accept(); err != nil {
-		if err != io.EOF {
-			log.Debug().Err(err).Msg("[rtsp] accept")
-		}
-	} else if stream != nil {
-		_ = conn.Handle()
-	}
-
-	if stream != nil {
-		stream.RemoveConsumer(conn)
-		log.Debug().Str("addr", conn.Connection.RemoteAddr).Msg("[rtsp] stop")
-	}
-	_ = conn.Close()
 }

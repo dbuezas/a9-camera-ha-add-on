@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
@@ -46,8 +47,18 @@ type Options struct {
 	// takes port 1883, and the Mosquitto add-on moves to another port. Empty: no forwarding.
 	Forward  string
 	IsCamera func(clientID, willTopic string) bool
-	// OnPublish gets each message a camera publishes
-	OnPublish func(topic string, payload []byte)
+	// OnEvent gets each message a camera publishes and each of its pings
+	OnEvent func(Event)
+}
+
+// Event is something a client sent. Topic is "" for a ping.
+type Event struct {
+	ClientID string
+	Local    net.Addr // the address of this machine the client connected to
+	Topic    string
+	Payload  []byte
+	// Send publishes a message to this client. It may be called at any time, from any goroutine.
+	Send func(topic string, payload []byte)
 }
 
 func Serve(ln net.Listener, log zerolog.Logger, trace Trace, opt Options) error {
@@ -66,8 +77,17 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 	log = log.With().Str("addr", addr).Logger()
 
 	r := bufio.NewReader(conn)
-	level := byte(4) // MQTT 3.1.1 until CONNECT says otherwise
+	level := byte(4)  // MQTT 3.1.1 until CONNECT says otherwise
+	var mu sync.Mutex // one packet at a time
+	write := func(b []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		_, err := conn.Write(b)
+		return err
+	}
 	first := true
+	clientID := ""
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Minute))
 		head, body, raw, err := readRaw(r)
@@ -102,19 +122,61 @@ func handle(conn net.Conn, log zerolog.Logger, trace Trace, opt Options) {
 		if b, err := json.Marshal(rec); err == nil {
 			log.Debug().RawJSON("packet", b).Msg("[mqtt] packet") // JSON, so the diagnostics file can hide secrets
 		}
-		if typ == typePublish && opt.OnPublish != nil {
-			if p, ok := publishPayload(flags, body, level); ok {
-				opt.OnPublish(rec["topic"].(string), p)
-			}
+		if typ == typeConnect {
+			clientID, _ = rec["client_id"].(string)
 		}
 		if reply != nil {
-			if _, err = conn.Write(reply); err != nil {
+			if err = write(reply); err != nil {
 				return
+			}
+		}
+		if (typ == typePublish || typ == typePingreq) && opt.OnEvent != nil {
+			l := level
+			event := Event{ClientID: clientID, Local: conn.LocalAddr(), Send: func(topic string, payload []byte) {
+				rec := map[string]any{"packet": "publish", "from": "server", "topic": topic, "payload": string(payload)}
+				ev := log.Info()
+				if err := write(publish(topic, payload, l)); err != nil {
+					rec["error"] = err.Error()
+					ev = log.Warn().Err(err)
+				}
+				trace(addr, rec)
+				ev.Str("topic", topic).Str("payload", string(payload)).Msg("[mqtt] sent")
+			}}
+			ok := true
+			if typ == typePublish {
+				event.Topic, _ = rec["topic"].(string)
+				event.Payload, ok = publishPayload(flags, body, level)
+			}
+			if ok {
+				opt.OnEvent(event)
 			}
 		}
 		if typ == typeDisconnect {
 			return
 		}
+	}
+}
+
+// publish makes a PUBLISH packet, QoS 0
+func publish(topic string, payload []byte, level byte) []byte {
+	body := binary.BigEndian.AppendUint16(nil, uint16(len(topic)))
+	body = append(body, topic...)
+	if level >= 5 {
+		body = append(body, 0) // no properties
+	}
+	return frame(typePublish<<4, append(body, payload...))
+}
+
+// frame puts the fixed header (type and length) before the body of a packet
+func frame(head byte, body []byte) []byte {
+	out := []byte{head}
+	for n := len(body); ; {
+		b := byte(n & 0x7f)
+		if n >>= 7; n > 0 {
+			out = append(out, b|0x80)
+			continue
+		}
+		return append(append(out, b), body...)
 	}
 }
 

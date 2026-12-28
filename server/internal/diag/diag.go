@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	maxEvents   = 300
+	maxEvents   = 1000
 	maxLogLines = 1000
 	maxText     = 4096 // longer strings in events are cut
 )

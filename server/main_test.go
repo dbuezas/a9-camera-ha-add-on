@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image/jpeg"
@@ -42,6 +43,7 @@ func setup(t *testing.T) (*fakecam.Cam, string, string) {
 		log = zerolog.Nop()
 		server = a9.NewServer()
 		server.OnUpdate = bus.publish
+		server.OnSample = sampleFrame
 		server.OnTrace = func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
 		streams = hub.New(func(name string) (core.Producer, error) { return server.Dial("a9:" + name) })
 
@@ -59,6 +61,7 @@ func setup(t *testing.T) (*fakecam.Cam, string, string) {
 		go server.ServeTCP(tcp)
 		go server.ServeUDP(udp)
 		camAddr = tcp.Addr().String()
+		server.TCPPort = tcp.Addr().(*net.TCPAddr).Port
 		tsURL = httptest.NewServer(routes()).URL
 	})
 
@@ -394,7 +397,7 @@ func TestDiagnostics(t *testing.T) {
 	require.Equal(t, 200, res.StatusCode)
 	require.Contains(t, res.Header.Get("Content-Disposition"), "attachment")
 	s := string(b)
-	require.Contains(t, s, "getDevInfo?devicesCode=5c0015****00&random=***&token=***")
+	require.Contains(t, s, "getDevInfo?devicesCode=5c0015****00&random=***")
 	require.Contains(t, s, "/app/new/path?token=***")
 	require.Contains(t, s, `\"userInfo_state\":1`)
 	for _, secret := range []string{"7b934e6b39", "XKVJWJ", "abcdef1234", "5c0015012C00"} {
@@ -402,4 +405,167 @@ func TestDiagnostics(t *testing.T) {
 	}
 	var out map[string]any
 	require.NoError(t, json.Unmarshal(b, &out))
+}
+
+// A camera with firmware 202506101423 from start to picture (#18): it says it is online by MQTT, gets
+// the address of its TCP server there, connects, and gives a snapshot
+func TestMQTTCamera(t *testing.T) {
+	_, _, url := setup(t)
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := free.Addr().String()
+	free.Close()
+	serveMQTT(addr, "")
+
+	const uid = "5c000e00AB12"
+	str := func(s string) string { return string([]byte{0, byte(len(s))}) + s }
+	c, err := net.Dial("tcp", addr)
+	require.NoError(t, err)
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	r := bufio.NewReader(c)
+	send := func(head byte, body string) {
+		b := []byte{head}
+		if len(body) > 127 {
+			b = append(b, byte(len(body)&0x7f)|0x80, byte(len(body)>>7))
+		} else {
+			b = append(b, byte(len(body)))
+		}
+		_, err := c.Write(append(b, body...))
+		require.NoError(t, err)
+	}
+	// next returns the JSON of the next message, other packets are skipped
+	next := func() (m map[string]any) {
+		for {
+			head, err := r.ReadByte()
+			require.NoError(t, err)
+			n, err := binary.ReadUvarint(r) // same format as the MQTT length
+			require.NoError(t, err)
+			b := make([]byte, n)
+			_, err = io.ReadFull(r, b)
+			require.NoError(t, err)
+			if head>>4 == 3 {
+				topic := string(b[2 : 2+int(b[1])])
+				require.Equal(t, "Naxclow/P2P/Users/Device/sub/"+uid, topic)
+				require.NoError(t, json.Unmarshal(b[2+int(b[1]):], &m))
+				return m
+			}
+		}
+	}
+	send(0x10, str("MQTT")+"\x04\x02\x00\x0a"+str(uid))
+	send(0x82, "\x00\x01"+str("Naxclow/P2P/Users/Device/sub/"+uid)+"\x00")
+	send(0x30, str("Naxclow/P2P/Users/Device/Status")+`{"device":"`+uid+`","token":"x","status": 1}`)
+	require.EqualValues(t, 216, next()["code"])
+	send(0x30, str("Naxclow/P2P/Users/Device/Info")+`{"devPower":100,"devicesCode":"`+uid+`","version":"202506101423"}`)
+	open := next()
+	require.EqualValues(t, 240, open["code"])
+
+	cam, err := fakecam.Dial(fmt.Sprintf("%s:%v", open["host"], open["tcpPort"]), uid)
+	require.NoError(t, err)
+	defer cam.Close()
+	require.Eventually(t, func() bool { return server.Get(uid) != nil }, 2*time.Second, 10*time.Millisecond)
+	res, err := http.Get(url + "/dev/" + uid + "/snapshot")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	_, err = jpeg.Decode(res.Body)
+	require.NoError(t, err)
+}
+
+// With Audio off the RTSP audio track has silence: GStreamer players (GNOME Videos) stay black while a
+// track has no data (#18)
+func TestRTSPAudioOff(t *testing.T) {
+	cam, uid, _ := setup(t)
+	require.NoError(t, server.Get(uid).SetAudio(false))
+	defer func() { _ = server.Get(uid).SetAudio(true) }()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go serveRTSP(ln)
+
+	client := rtsp.NewClient("rtsp://" + ln.Addr().String() + "/" + uid)
+	require.NoError(t, client.Dial())
+	defer client.Stop()
+	require.NoError(t, client.Describe())
+	audio := make(chan *rtp.Packet, 100)
+	for _, media := range client.Medias {
+		track, err := client.GetTrack(media, media.Codecs[0])
+		require.NoError(t, err)
+		sender := core.NewSender(media, track.Codec)
+		sender.Handler = func(p *rtp.Packet) {
+			if media.Kind == core.KindAudio {
+				audio <- p
+			}
+		}
+		sender.HandleRTP(track)
+	}
+	require.NoError(t, client.Play())
+	go func() { _ = client.Start() }()
+
+	var first uint32
+	for i := range 5 {
+		select {
+		case p := <-audio:
+			require.Equal(t, bytes.Repeat([]byte{0xD5}, 800), p.Payload)
+			if i == 0 {
+				first = p.Timestamp
+			}
+			require.EqualValues(t, 800*i, p.Timestamp-first, "no gaps")
+		case <-time.After(3 * time.Second):
+			t.Fatal("no silence")
+		}
+	}
+	require.LessOrEqual(t, cam.AudioSent.Load(), int32(2), "the camera sends no audio")
+}
+
+// The Test button: every step gets pictures, the infrared goes back to what it was
+func TestCheck(t *testing.T) {
+	cam, uid, url := setup(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	go serveRTSP(ln)
+	defer func(p int, a, b, c time.Duration) { rtspPort, checkLive, checkRTSP, checkIdle = p, a, b, c }(rtspPort, checkLive, checkRTSP, checkIdle)
+	rtspPort = ln.Addr().(*net.TCPAddr).Port
+	checkLive, checkRTSP, checkIdle = time.Second, time.Second, 200*time.Millisecond
+
+	before, _ := diags.Snapshot()
+	res, err := http.Post(url+"/api/devices/"+uid+"/check", "", nil)
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 204, res.StatusCode)
+	res, err = http.Post(url+"/api/devices/"+uid+"/check", "", nil)
+	require.NoError(t, err)
+	res.Body.Close()
+	require.Equal(t, 409, res.StatusCode)
+	require.Eventually(t, func() bool {
+		res, err := http.Get(url + "/api/check")
+		require.NoError(t, err)
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return string(b) == `{"step":""}`
+	}, 20*time.Second, 50*time.Millisecond)
+
+	after, _ := diags.Snapshot()
+	var steps []string
+	frames := 0
+	for _, e := range after[len(before):] {
+		rec := e.Data.(map[string]any)
+		if e.Kind == "frame" {
+			frames++
+		}
+		if e.Kind != "check" {
+			continue
+		}
+		steps = append(steps, rec["step"].(string))
+		require.Nil(t, rec["error"], rec["step"])
+		if rec["step"] != "idle" && rec["skipped"] == nil {
+			require.NotZero(t, rec["frames"], rec["step"])
+			require.Nil(t, rec["last_frame"].(map[string]any)["decode_error"])
+		}
+	}
+	require.Equal(t, []string{"snapshot", "live right after a snapshot", "live with infrared 1", "live with infrared 0", "rtsp", "idle"}, steps)
+	require.GreaterOrEqual(t, frames, 5)
+	require.EqualValues(t, 1, (<-cam.Commands)["IrLed"])
+	require.EqualValues(t, 0, (<-cam.Commands)["IrLed"])
 }

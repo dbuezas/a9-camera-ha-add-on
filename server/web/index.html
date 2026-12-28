@@ -74,6 +74,7 @@
           <div class="row buttons">
             <button class="live">Live</button>
             <a class="btn" target="_blank" href="dev/${cam.uid}/snapshot">Snapshot</a>
+            <button class="test" title="Uses the camera for about 2 minutes (snapshot, live, infrared, RTSP) and downloads the diagnostics file">Test</button>
             ${cmds.map(([name, q]) => `<button data-q="${q}">${name}</button>`).join("")}
           </div>
         </div>`;
@@ -92,6 +93,22 @@
           img.src = `dev/${cam.uid}/snapshot?t=${Date.now()}`;
         });
         live.textContent = "Stop";
+      };
+      const test = el.querySelector(".test");
+      test.onclick = async () => {
+        test.disabled = true;
+        const res = await fetch(`api/devices/${cam.uid}/check`, { method: "POST" }).catch(() => null);
+        let ok = !!res && res.ok;
+        while (ok) {
+          await new Promise(r => setTimeout(r, 1000));
+          // the server may not answer for a moment, the test goes on there
+          const s = await fetch("api/check").then(r => r.json()).catch(() => ({ step: "…" }));
+          if (!s.step) break;
+          test.textContent = `Test: ${s.step}`;
+        }
+        test.textContent = ok ? "Test" : "Test failed to start";
+        test.disabled = false;
+        if (ok) document.querySelector("a[download]").click();
       };
       el.querySelectorAll("button[data-q]").forEach(b =>
         b.onclick = () => fetch(`dev/${cam.uid}/cmd?${b.dataset.q}`));
@@ -163,7 +180,7 @@
           `<span class="dot ${cam.streaming ? "on" : ""}"></span>${cam.host}${v}`;
       }
       for (const uid of Object.keys(cards)) {
-        if (!seen.has(uid)) { cards[uid].remove(); delete cards[uid]; }
+        if (!seen.has(uid) && !cards[uid].querySelector(".test").disabled) { cards[uid].remove(); delete cards[uid]; }
       }
     }
 

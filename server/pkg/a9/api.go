@@ -15,6 +15,13 @@ import (
 // APIPrefix is the path of the fake cloud API. The camera calls it on port 80.
 const APIPrefix = "/app/api/"
 
+// What the fake cloud tells every camera
+const (
+	cloudDomain = "v720.naxclow.com"
+	cloudPwd    = "deadbeef"
+	cloudUserID = "10000001"
+)
+
 // HandleAPI answers the bootstrap requests of the camera (POST /app/api/...)
 func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	var data any
@@ -37,7 +44,7 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		_, offset := now.Zone()
 		data = Obj{
-			{"userInfo_userId", "10000001"},
+			{"userInfo_userId", cloudUserID},
 			{"ota_url", nil},
 			{"ota_version", nil},
 			{"ntpTimer", now.Unix()},
@@ -55,15 +62,16 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 		// tells the camera where its TCP server is
 		uid := r.URL.Query().Get("devicesCode")
 		s.resetDevInfo(uid)
+		s.asksConfCheck(uid)
 		data = Obj{
 			{"tcpPort", s.TCPPort},
 			{"uid", uid},
 			{"isBind", "8"},
-			{"domain", "v720.naxclow.com"},
+			{"domain", cloudDomain},
 			{"updateUrl", nil},
 			{"host", s.hostFor(r)},
 			{"currTime", strconv.FormatInt(time.Now().Unix(), 10)},
-			{"pwd", "deadbeef"},
+			{"pwd", cloudPwd},
 			{"version", nil},
 		}
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).Str("path", r.URL.Path).Msg("[a9] bootstrap")
@@ -124,6 +132,14 @@ func (s *Server) countDevInfo(uid string) int {
 	}
 	s.devInfo[uid]++
 	return s.devInfo[uid]
+}
+
+func (s *Server) asksConfCheck(uid string) {
+	if c := s.cam(uid); c != nil {
+		s.mu.Lock()
+		c.confCheck = true
+		s.mu.Unlock()
+	}
 }
 
 func (s *Server) resetDevInfo(uid string) {
