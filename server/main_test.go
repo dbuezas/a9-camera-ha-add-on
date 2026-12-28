@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"image"
 	"image/jpeg"
 	"io"
 	"mime/multipart"
@@ -473,32 +472,50 @@ func TestMQTTCamera(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A grayscale frame must arrive as a good picture by RTSP, players showed black (#18)
-func TestRTSPGray(t *testing.T) {
+// With Audio off the RTSP audio track has silence: GStreamer players (GNOME Videos) stay black while a
+// track has no data (#18)
+func TestRTSPAudioOff(t *testing.T) {
 	cam, uid, _ := setup(t)
-	img := image.NewGray(image.Rect(0, 0, 320, 240))
-	for i := range img.Pix {
-		img.Pix[i] = uint8(i % 320 * 3 / 4)
-	}
-	var buf bytes.Buffer
-	require.NoError(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 95}))
-	cam.Frames = [][]byte{buf.Bytes()}
+	require.NoError(t, server.Get(uid).SetAudio(false))
+	defer func() { _ = server.Get(uid).SetAudio(true) }()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer ln.Close()
 	go serveRTSP(ln)
-	defer func(p int, d time.Duration) { rtspPort, checkRTSP = p, d }(rtspPort, checkRTSP)
-	rtspPort, checkRTSP = ln.Addr().(*net.TCPAddr).Port, time.Second
 
-	rec := map[string]any{}
-	pullRTSP(uid, rec)
-	require.Nil(t, rec["error"])
-	require.Greater(t, rec["frames"], 3)
-	last := rec["last_frame"].(map[string]any)
-	require.Nil(t, last["decode_error"])
-	require.Equal(t, 3, last["components"])
-	require.InDelta(t, 119, last["brightness"], 3)
-	require.InDelta(t, 0, last["color"], 0.5)
+	client := rtsp.NewClient("rtsp://" + ln.Addr().String() + "/" + uid)
+	require.NoError(t, client.Dial())
+	defer client.Stop()
+	require.NoError(t, client.Describe())
+	audio := make(chan *rtp.Packet, 100)
+	for _, media := range client.Medias {
+		track, err := client.GetTrack(media, media.Codecs[0])
+		require.NoError(t, err)
+		sender := core.NewSender(media, track.Codec)
+		sender.Handler = func(p *rtp.Packet) {
+			if media.Kind == core.KindAudio {
+				audio <- p
+			}
+		}
+		sender.HandleRTP(track)
+	}
+	require.NoError(t, client.Play())
+	go func() { _ = client.Start() }()
+
+	var first uint32
+	for i := range 5 {
+		select {
+		case p := <-audio:
+			require.Equal(t, bytes.Repeat([]byte{0xD5}, 800), p.Payload)
+			if i == 0 {
+				first = p.Timestamp
+			}
+			require.EqualValues(t, 800*i, p.Timestamp-first, "no gaps")
+		case <-time.After(3 * time.Second):
+			t.Fatal("no silence")
+		}
+	}
+	require.LessOrEqual(t, cam.AudioSent.Load(), int32(2), "the camera sends no audio")
 }
 
 // The Test button: every step gets pictures, the infrared goes back to what it was
@@ -547,7 +564,7 @@ func TestCheck(t *testing.T) {
 			require.Nil(t, rec["last_frame"].(map[string]any)["decode_error"])
 		}
 	}
-	require.Equal(t, []string{"snapshot", "live right after a snapshot", "live with infrared 1", "live with infrared 0", "rtsp", "reconnect at once after a stream", "idle"}, steps)
+	require.Equal(t, []string{"snapshot", "live right after a snapshot", "live with infrared 1", "live with infrared 0", "rtsp", "idle"}, steps)
 	require.GreaterOrEqual(t, frames, 5)
 	require.EqualValues(t, 1, (<-cam.Commands)["IrLed"])
 	require.EqualValues(t, 0, (<-cam.Commands)["IrLed"])

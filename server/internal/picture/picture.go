@@ -1,5 +1,5 @@
-// Package picture looks at the JPEG frames of the cameras. Newer firmware sends some of them in
-// grayscale, and it is easier to see that in a diagnostics file than to ask for a picture (#18).
+// Package picture describes the JPEG frames of the cameras for the diagnostics file, so nobody has to
+// post a picture (#18).
 package picture
 
 import (
@@ -9,46 +9,6 @@ import (
 	"image"
 	"image/jpeg"
 )
-
-// IsGray tells if a JPEG has only one component (brightness, no color)
-func IsGray(b []byte) bool {
-	gray := false
-	segments(b, func(marker byte, body []byte) {
-		if isSOF(marker) && len(body) >= 6 {
-			gray = body[5] == 1
-		}
-	})
-	return gray
-}
-
-// ToColor makes a normal color JPEG of a grayscale one, the picture looks the same. RTP (RFC 2435)
-// has no grayscale, and go2rtc sends such a frame with a wrong header: players show black.
-// Other frames come back as they are.
-func ToColor(b []byte) []byte {
-	if !IsGray(b) {
-		return b
-	}
-	img, err := jpeg.Decode(bytes.NewReader(b))
-	if err != nil {
-		return b
-	}
-	g, ok := img.(*image.Gray)
-	if !ok {
-		return b
-	}
-	c := image.NewYCbCr(g.Rect, image.YCbCrSubsampleRatio420)
-	for y := range g.Rect.Dy() {
-		copy(c.Y[y*c.YStride:][:g.Rect.Dx()], g.Pix[y*g.Stride:])
-	}
-	for i := range c.Cb {
-		c.Cb[i], c.Cr[i] = 128, 128
-	}
-	var out bytes.Buffer
-	if jpeg.Encode(&out, c, &jpeg.Options{Quality: 90}) != nil {
-		return b
-	}
-	return out.Bytes()
-}
 
 // Describe returns facts about a JPEG for the diagnostics file: its structure, how bright and how
 // colorful it is. Never the picture.

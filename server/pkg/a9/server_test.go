@@ -493,6 +493,14 @@ func TestMQTTOpen(t *testing.T) {
 	publish(infoT, mqttState)
 	require.Contains(t, <-got, `"code":240`)
 
+	// it refuses while it still closes its last connection: asked again when it says that it is ready
+	publish(infoT, `{"code":241,"errStatus":1,"devicesCode":"5c000e001D88"}`)
+	publish("", "")
+	require.Empty(t, got, "not in a loop")
+	time.Sleep(3100 * time.Millisecond)
+	publish(infoT, mqttState)
+	require.Contains(t, <-got, `"code":240`)
+
 	// a camera that asks getA9ConfCheck does not need it
 	s.HandleAPI(httptest.NewRecorder(), httptest.NewRequest("POST", "/app/api/ApiServer/getA9ConfCheck?devicesCode=5c0015012C00", nil))
 	other, otherGot = mqttClient(s, "5c0015012C00")
@@ -527,8 +535,10 @@ func TestMQTTStreamAfterStream(t *testing.T) {
 	first := waitDevice(t, s, mqttUID)
 
 	frame := func() {
+		asked := time.Now()
 		prod, err := s.Dial("a9:" + mqttUID)
 		require.NoError(t, err)
+		require.Less(t, time.Since(asked), 100*time.Millisecond, "RTSP players get their answer at once")
 		media := prod.GetMedias()[0]
 		track, err := prod.GetTrack(media, media.Codecs[0])
 		require.NoError(t, err)
@@ -539,7 +549,7 @@ func TestMQTTStreamAfterStream(t *testing.T) {
 		go func() { _ = prod.Start() }()
 		select {
 		case <-frames:
-		case <-time.After(3 * time.Second):
+		case <-time.After(9 * time.Second):
 			t.Fatal("no frame")
 		}
 		_ = prod.Stop()
@@ -557,9 +567,4 @@ func TestMQTTStreamAfterStream(t *testing.T) {
 	require.WithinDuration(t, time.Now(), at, 2*time.Second)
 	require.Zero(t, offline.Load(), "it was gone for a moment only")
 
-	// on request, also when it connected a moment ago
-	require.True(t, s.Reopen(mqttUID))
-	require.Contains(t, <-got, `"code":240`)
-	require.Eventually(t, func() bool { d := s.Get(mqttUID); return d != nil && d != second }, time.Second, 10*time.Millisecond)
-	require.False(t, s.Reopen("0800c0035826"))
 }

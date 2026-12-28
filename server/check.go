@@ -97,7 +97,7 @@ func runCheck(uid string) {
 		})
 	}
 
-	// The camera may need 6 s to come back after a stream, and players wait less than that
+	// The camera may need 6 s to come back after a stream
 	for try := 1; try <= 3; try++ {
 		ok := false
 		step("rtsp", func(rec map[string]any) {
@@ -110,23 +110,6 @@ func runCheck(uid string) {
 		}
 		time.Sleep(2 * time.Second)
 	}
-
-	// Can the camera skip those 6 s? Nobody knows yet (#18).
-	step("reconnect at once after a stream", func(rec map[string]any) {
-		pull(uid, 10*time.Second, 5, map[string]any{})
-		time.Sleep(300 * time.Millisecond) // the camera says that it closed the stream
-		start := time.Now()
-		if !server.Reopen(uid) {
-			rec["skipped"] = "not a camera with MQTT"
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-		for server.Get(uid) == nil && time.Since(start) < 15*time.Second {
-			time.Sleep(10 * time.Millisecond)
-		}
-		rec["connected_after"] = time.Since(start).Seconds()
-		pull(uid, checkLive, 0, rec)
-	})
 
 	step("idle", func(rec map[string]any) {
 		var away time.Duration
@@ -147,11 +130,11 @@ func runCheck(uid string) {
 	})
 }
 
-// frameLog keeps the facts of the first and the last frame, and counts gray ones
+// frameLog keeps the facts of the first and the last frame
 type frameLog struct {
 	mu          sync.Mutex
 	start       time.Time
-	count, gray int
+	count       int
 	first, last []byte
 	firstAt     time.Duration
 	lastAt      time.Duration
@@ -170,9 +153,6 @@ func (f *frameLog) add(b []byte) {
 	if f.count++; f.count == 1 {
 		f.first, f.firstAt = f.last, f.lastAt
 	}
-	if picture.IsGray(b) {
-		f.gray++
-	}
 	if f.count == f.want {
 		close(f.enough)
 	}
@@ -187,7 +167,7 @@ func (f *frameLog) Write(b []byte) (int, error) {
 func (f *frameLog) report(rec map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	rec["frames"], rec["gray_frames"] = f.count, f.gray
+	rec["frames"] = f.count
 	if f.count > 0 {
 		rec["first_frame_after"], rec["last_frame_after"] = f.firstAt.Seconds(), f.lastAt.Seconds()
 		rec["first_frame"], rec["last_frame"] = picture.Describe(f.first), picture.Describe(f.last)

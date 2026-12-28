@@ -8,7 +8,6 @@ import (
 	"github.com/AlexxIT/go2rtc/pkg/rtsp"
 	"github.com/AlexxIT/go2rtc/pkg/tcp"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/hub"
-	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/picture"
 )
 
 func serveRTSP(ln net.Listener) {
@@ -17,11 +16,11 @@ func serveRTSP(ln net.Listener) {
 		if err != nil {
 			return
 		}
-		go handleRTSP(&rtspConn{Conn: rtsp.NewServer(conn)})
+		go handleRTSP(rtsp.NewServer(conn))
 	}
 }
 
-func handleRTSP(conn *rtspConn) {
+func handleRTSP(conn *rtsp.Conn) {
 	var stream *hub.Stream
 
 	conn.Listen(func(msg any) {
@@ -58,40 +57,7 @@ func handleRTSP(conn *rtspConn) {
 
 	if stream != nil {
 		stream.RemoveConsumer(conn)
-		log.Debug().Str("addr", conn.Connection.RemoteAddr).Int("sent", conn.Send).Msg("[rtsp] stop")
+		log.Debug().Str("addr", conn.Connection.RemoteAddr).Msg("[rtsp] stop")
 	}
 	_ = conn.Close()
-}
-
-// rtspConn is an RTSP client that gets grayscale frames as color ones, see picture.ToColor
-type rtspConn struct {
-	*rtsp.Conn
-	filters []*core.Sender
-}
-
-func (c *rtspConn) AddTrack(media *core.Media, codec *core.Codec, track *core.Receiver) error {
-	if track.Codec.Name != core.CodecJPEG {
-		return c.Conn.AddTrack(media, codec, track)
-	}
-	fixed := core.NewReceiver(media, track.Codec)
-	if err := c.Conn.AddTrack(media, codec, fixed); err != nil {
-		return err
-	}
-	filter := core.NewSender(media, track.Codec) // has its own goroutine, so the camera is not held up
-	filter.Handler = func(p *core.Packet) {
-		clone := *p
-		clone.Payload = picture.ToColor(p.Payload)
-		fixed.Input(&clone)
-	}
-	filter.HandleRTP(track)
-	c.filters = append(c.filters, filter)
-	return nil
-}
-
-func (c *rtspConn) Stop() error {
-	for _, f := range c.filters {
-		f.Close()
-		f.Wait() // nothing more goes to the tracks that close next
-	}
-	return c.Conn.Stop()
 }

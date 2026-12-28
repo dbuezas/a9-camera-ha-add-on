@@ -29,25 +29,6 @@ func gradient(gray bool) []byte {
 	return b.Bytes()
 }
 
-func TestToColor(t *testing.T) {
-	in := gradient(false)
-	require.False(t, IsGray(in))
-	require.Equal(t, in, ToColor(in))
-
-	in = gradient(true)
-	require.True(t, IsGray(in))
-	out := ToColor(in)
-	require.False(t, IsGray(out))
-	img, err := jpeg.Decode(bytes.NewReader(out))
-	require.NoError(t, err)
-	for _, x := range []int{10, 160, 310} {
-		r, _, b, _ := img.At(x, 100).RGBA()
-		require.InDelta(t, x*3/4, r>>8, 6)
-		require.InDelta(t, r>>8, b>>8, 2)
-	}
-	require.Equal(t, []byte("x"), ToColor([]byte("x")))
-}
-
 func TestDescribe(t *testing.T) {
 	d := Describe(gradient(true))
 	require.Equal(t, 1, d["components"])

@@ -30,6 +30,7 @@ camera                                server
   | MQTT .../Info   state (battery, SD card...)
   |                                              <- {"code":240,"host":server IP,"tcpPort":6123,...} connect
   | MQTT .../Info   {"code":241,"errStatus":0}
+  |                 (errStatus 1: it still closes the last connection, it publishes its state on Info when it is ready)
 ```
 
 ## Porting to go2rtc

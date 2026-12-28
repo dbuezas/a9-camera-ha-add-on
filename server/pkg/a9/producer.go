@@ -1,6 +1,7 @@
 package a9
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"sync"
@@ -14,7 +15,8 @@ import (
 type Producer struct {
 	core.Connection
 
-	dev  *Device
+	srv  *Server
+	uid  string
 	mu   sync.Mutex // guards Receivers and the packet writes
 	stop chan struct{}
 	once sync.Once
@@ -52,24 +54,27 @@ func audioTS(next, now uint32, samples int) uint32 {
 	return next
 }
 
-// Dial opens a producer for "a9:UID" or "a9://UID"
+const (
+	silenceStep = 800      // samples, 100 ms at 8 kHz
+	silenceLag  = 8000 / 2 // audio this much behind the video is missing, not late
+	alawSilence = byte(0xD5)
+)
+
+// Dial opens a producer for "a9:UID" or "a9://UID". It does not wait for a camera that is about to
+// reconnect, Start does: RTSP players get their answer at once.
 func (s *Server) Dial(rawURL string) (core.Producer, error) {
 	uid := strings.TrimPrefix(strings.TrimPrefix(rawURL, "a9:"), "//")
-	dev := s.deviceForStream(uid)
-	if dev == nil {
+	addr, ok := s.reachable(uid)
+	if !ok {
 		return nil, ErrNotConnected
 	}
-	return NewProducer(dev), nil
-}
-
-func NewProducer(dev *Device) *Producer {
 	return &Producer{
 		Connection: core.Connection{
 			ID:         core.NewID(),
 			FormatName: "a9",
 			Protocol:   "udp",
-			RemoteAddr: dev.RemoteAddr(),
-			Source:     "a9:" + dev.UID,
+			RemoteAddr: addr,
+			Source:     "a9:" + uid,
 			Medias: []*core.Media{
 				{
 					Kind:      core.KindVideo,
@@ -87,9 +92,10 @@ func NewProducer(dev *Device) *Producer {
 				},
 			},
 		},
-		dev:  dev,
+		srv:  s,
+		uid:  uid,
 		stop: make(chan struct{}),
-	}
+	}, nil
 }
 
 func (p *Producer) GetTrack(media *core.Media, codec *core.Codec) (*core.Receiver, error) {
@@ -110,14 +116,34 @@ func (p *Producer) write(kind string, pkt *rtp.Packet) {
 	}
 }
 
-// Start blocks until Stop or until the camera disconnects
+// Start blocks until Stop or until the camera disconnects. A camera that is away for a moment gets time
+// to come back first.
 func (p *Producer) Start() error {
+	dev := p.srv.deviceForStream(p.uid, p.stop)
+	if dev == nil {
+		return ErrNotConnected
+	}
+
 	// times start at the first video frame. Audio before it is dropped: FFmpeg would fill
 	// the gap with copies of the first frame and send them as one burst.
 	var start time.Time
 	var lastVideo uint32
 	var audioSeq uint16
 	var nextAudio uint32
+
+	writeAudio := func(ts uint32, alaw []byte) {
+		audioSeq++
+		p.write(core.KindAudio, &rtp.Packet{
+			Header: rtp.Header{
+				Version:        2,
+				Marker:         true,
+				SequenceNumber: audioSeq,
+				Timestamp:      ts,
+			},
+			Payload: alaw,
+		})
+		nextAudio = ts + uint32(len(alaw)) // 1 byte = 1 sample
+	}
 
 	sub := &Subscriber{
 		OnVideo: func(jpeg []byte) {
@@ -132,6 +158,11 @@ func (p *Producer) Start() error {
 				Header:  rtp.Header{Timestamp: ts},
 				Payload: jpeg,
 			})
+			// No audio (it is off, or the camera sends none): send silence. GStreamer players, like
+			// GNOME Videos, show nothing at all until every track has data (#18).
+			for now := uint32(time.Since(start) * 8000 / time.Second); now > nextAudio+silenceLag+silenceStep; {
+				writeAudio(nextAudio, bytes.Repeat([]byte{alawSilence}, silenceStep))
+			}
 		},
 		OnAudio: func(alaw []byte) {
 			p.Recv += len(alaw)
@@ -139,27 +170,17 @@ func (p *Producer) Start() error {
 				return
 			}
 			ts := audioTS(nextAudio, uint32(time.Since(start)*8000/time.Second), len(alaw))
-			audioSeq++
-			p.write(core.KindAudio, &rtp.Packet{
-				Header: rtp.Header{
-					Version:        2,
-					Marker:         true,
-					SequenceNumber: audioSeq,
-					Timestamp:      ts,
-				},
-				Payload: alaw,
-			})
-			nextAudio = ts + uint32(len(alaw)) // 1 byte = 1 sample
+			writeAudio(ts, alaw)
 		},
 	}
 
-	p.dev.Subscribe(sub)
-	defer p.dev.Unsubscribe(sub)
+	dev.Subscribe(sub)
+	defer dev.Unsubscribe(sub)
 
 	select {
 	case <-p.stop:
 		return nil
-	case <-p.dev.Done():
+	case <-dev.Done():
 		return ErrNotConnected
 	}
 }

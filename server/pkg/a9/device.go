@@ -8,7 +8,6 @@ import (
 	"net"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -26,9 +25,9 @@ const (
 	watchdogTimeout = 5 * time.Second
 	// natBusyRetries limits the retries when the camera is still closing the previous data channel
 	natBusyRetries = 10
-	statsInterval   = 10 * time.Second
+	statsInterval  = 10 * time.Second
 	// base info holds the battery level, so ask for it from time to time
-	infoInterval = time.Minute
+	infoInterval   = time.Minute
 	sampleInterval = 5 * time.Second
 )
 
@@ -62,7 +61,6 @@ type Device struct {
 	lastFrameAt time.Time
 	closedAt    time.Time // end of the last stream
 
-	reopen    atomic.Bool // closed by Server.Reopen
 	done      chan struct{}
 	closeOnce sync.Once
 }
@@ -81,6 +79,7 @@ type session struct {
 	acking    bool
 	asm       assembler
 	packets   int // media packets, for the stats log
+	audio     int // those with audio
 	statsAt   time.Time
 	sampleAt  time.Time // last frame given to OnSample
 }
@@ -239,10 +238,11 @@ func (d *Device) Unsubscribe(sub *Subscriber) {
 	}
 	stopped := len(d.subs) == 0 && d.session != nil
 	if stopped {
-		close(d.session.stop)
+		s := d.session
+		close(s.stop)
 		d.session = nil
 		d.closedAt = time.Now()
-		d.log.Debug().Msg("[a9] stop stream")
+		d.log.Debug().Int("frames", s.asm.Frames).Int("audio", s.audio).Msg("[a9] stop stream")
 		d.forward(Obj{{"code", FwdCloseAV}})
 	}
 	d.mu.Unlock()
@@ -330,12 +330,12 @@ func (d *Device) runSession(s *session) {
 		}
 		if time.Since(s.statsAt) >= statsInterval {
 			d.log.Debug().Int("frames", s.asm.Frames).Int("dropped", s.asm.Dropped).
-				Int("packets", s.packets).Msg("[a9] stats")
+				Int("packets", s.packets).Int("audio", s.audio).Msg("[a9] stats")
 			s.statsAt = time.Now()
 		}
 		if time.Since(last) > watchdogTimeout {
 			d.log.Warn().Int("frames", s.asm.Frames).Int("dropped", s.asm.Dropped).
-				Int("packets", s.packets).Msg("[a9] no video, restarting the data channel")
+				Int("packets", s.packets).Int("audio", s.audio).Msg("[a9] no video, restarting the data channel")
 			d.requestNAT(s)
 		}
 		d.mu.Unlock()
@@ -500,6 +500,7 @@ func (d *Device) handleUDP(addr *net.UDPAddr, pkt *Packet) {
 			break
 		}
 		s.packets++
+		s.audio++
 		s.pids = append(s.pids, pkt.PkgID)
 		if !d.srv.settings.get(d.UID).Audio {
 			break // late packets after turning audio off

@@ -1,5 +1,5 @@
 name: A9 Camera (test #18)
-version: 3.2.0-issue18.5
+version: 3.2.0-issue18.6
 slug: a9-cam
 description: Local server for A9 / V720 mini cameras, no cloud
 url: https://github.com/dbuezas/a9-camera-ha-add-on

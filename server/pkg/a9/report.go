@@ -129,6 +129,9 @@ func (s *Server) mqttInfo(payload []byte) string {
 	}
 	if code, ok := info["code"]; ok { // an answer to a command, not the state of the camera
 		s.Log.Info().Str("uid", uid).Interface("code", code).Interface("err_status", info["errStatus"]).Msg("[a9] mqtt answer")
+		if n, _ := info["errStatus"].(float64); n != 0 {
+			s.refused(uid)
+		}
 		return ""
 	}
 	for _, k := range mqttSkip {
@@ -164,8 +167,20 @@ func (s *Server) mqttOnline(e MQTTEvent) {
 	e.Send(mqttSubTopic+msg.Device, b)
 }
 
-// openRetry is how long a camera gets to connect
-const openRetry = 25 * time.Second
+const (
+	openRetry   = 25 * time.Second // how long a camera gets to connect
+	refusedWait = 3 * time.Second
+)
+
+// refused runs when a camera does not want to connect now, because it still closes its last connection
+// (after a restart of the add-on, for example). It is asked again with its next message or ping: it
+// publishes its state when it is ready, about 6 s later.
+func (s *Server) refused(uid string) {
+	c := s.cam(uid)
+	s.mu.Lock()
+	c.openAt = time.Now().Add(refusedWait - openRetry)
+	s.mu.Unlock()
+}
 
 // openTCP tells a camera where its TCP server is, if it is not connected. Firmware 202506101423 never
 // asks getA9ConfCheck: the real cloud sends this when the app opens live view. Here the camera should
@@ -206,7 +221,7 @@ func (s *Server) offline(d *Device) {
 		c.frame, c.frameAt = frame, at
 	}
 	back := c.byMQTT()
-	if back && (d.reopen.Load() || time.Since(d.ConnectedAt) > 5*time.Second) {
+	if back && time.Since(d.ConnectedAt) > 5*time.Second {
 		c.openAt = time.Time{} // it worked, so ask again now. Else wait, it may refuse for a reason.
 	}
 	s.mu.Unlock()
@@ -223,20 +238,6 @@ func (s *Server) offline(d *Device) {
 	s.openTCP(d.UID)
 }
 
-// Reopen ends the TCP connection of a camera that gets its address by MQTT, and asks it to connect
-// again at once. It returns false for other cameras: they come back when they want.
-func (s *Server) Reopen(uid string) bool {
-	s.mu.Lock()
-	d, ok := s.devices[uid], s.cams[uid].byMQTT()
-	s.mu.Unlock()
-	if d == nil || !ok {
-		return false
-	}
-	d.reopen.Store(true)
-	d.close() // offline does the rest
-	return true
-}
-
 const (
 	// firmware 202506101423 ends the TCP connection about 6 s after a stream, and opens no new
 	// stream before that
@@ -244,17 +245,32 @@ const (
 	dialWait  = 12 * time.Second
 )
 
-// deviceForStream waits for a camera that is about to reconnect
-func (s *Server) deviceForStream(uid string) *Device {
-	for deadline := time.Now().Add(dialWait); ; time.Sleep(50 * time.Millisecond) {
+// reachable tells if a stream can open: the camera is connected, or it is about to reconnect
+func (s *Server) reachable(uid string) (addr string, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := s.devices[uid]; d != nil {
+		return d.RemoteAddr(), true
+	}
+	return "", s.cams[uid].byMQTT()
+}
+
+// deviceForStream waits for a camera that is about to reconnect, until stop
+func (s *Server) deviceForStream(uid string, stop <-chan struct{}) *Device {
+	timeout := time.After(dialWait)
+	for {
 		s.mu.Lock()
 		d, wait := s.devices[uid], s.cams[uid].byMQTT()
 		s.mu.Unlock()
 		if !wait || d != nil && !d.closing() {
 			return d
 		}
-		if time.Now().After(deadline) {
+		select {
+		case <-stop:
+			return nil
+		case <-timeout:
 			return d
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 }

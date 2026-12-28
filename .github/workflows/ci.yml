@@ -18,8 +18,8 @@ jobs:
           go-version-file: server/go.mod
       - run: go vet ./...
       # go2rtc's RTSP code has known data races of its own, so the tests that use it run without -race
-      - run: go test -race -skip '^(TestRTSP|TestRTSPGray|TestCheck)$' ./...
-      - run: go test -run '^(TestRTSP|TestRTSPGray|TestCheck)$' .
+      - run: go test -race -skip '^(TestRTSP|TestRTSPAudioOff|TestCheck)$' ./...
+      - run: go test -run '^(TestRTSP|TestRTSPAudioOff|TestCheck)$' .
 
   integration:
     runs-on: ubuntu-latest
