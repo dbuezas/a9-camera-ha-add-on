@@ -22,6 +22,9 @@ this project will not work with it. The camera's own WiFi network (before setup)
 
 ### Other "A9" cameras
 
+These are other projects, to use instead of this one. This add-on and its integration do not work with
+them, also not after you flash an open firmware.
+
 | Your camera | Try this |
 | --- | --- |
 | YsxLite and other PPPP apps | [devbis/pppp_camera](https://github.com/devbis/pppp_camera) (HACS integration) or [DavidVentura/cam-reverse](https://github.com/DavidVentura/cam-reverse) |

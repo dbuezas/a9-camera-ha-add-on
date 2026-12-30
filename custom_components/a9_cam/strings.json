@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "description": "Address of the A9 Camera add-on.",
+        "description": "Address of the A9 Camera add-on, not of a camera. The cameras show up by themselves when they connect to the add-on. If the add-on runs on this Home Assistant, keep the default values.",
         "data": {
           "host": "Host",
           "port": "Port"
@@ -13,7 +13,7 @@
       }
     },
     "error": {
-      "cannot_connect": "Cannot reach the A9 Camera add-on."
+      "cannot_connect": "Cannot reach the A9 Camera add-on. Check that it is installed and started, and that this is its address, not the IP of a camera."
     },
     "abort": {
       "already_configured": "Already configured."
