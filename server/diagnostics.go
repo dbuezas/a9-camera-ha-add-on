@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/mqttspy"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
@@ -35,7 +37,8 @@ func setListen(name, addr string, err error) {
 
 // serveMQTT is the MQTT broker for cameras with newer firmware (#18, #19). With forward, clients
 // that are not cameras go to that broker. A busy port is not fatal: Mosquitto may use it.
-func serveMQTT(addr, forward string) {
+// With upstream it relays to that real broker instead (#18).
+func serveMQTT(addr, upstream, forward string, rewrite mqttspy.Rewrite) {
 	if addr == "" {
 		return
 	}
@@ -47,6 +50,10 @@ func serveMQTT(addr, forward string) {
 	}
 	go func() {
 		trace := func(a string, rec map[string]any) { diags.Add("mqtt", a, rec) }
+		if upstream != "" {
+			log.Warn().Err(mqttspy.Relay(ln, upstream, cloud.Dial, rewrite, log, trace)).Msg("[main] mqtt")
+			return
+		}
 		err := mqttspy.Serve(ln, log, trace, mqttspy.Options{
 			Forward:  forward,
 			IsCamera: func(id, _ string) bool { return server.Known(id) },
@@ -58,6 +65,11 @@ func serveMQTT(addr, forward string) {
 
 // apiUnknown answers requests nothing else handles. A camera may call new paths.
 func apiUnknown(w http.ResponseWriter, r *http.Request) {
+	if host, _, _ := strings.Cut(r.Host, ":"); cloudHTTP != nil &&
+		(strings.HasSuffix(host, "naxclow.com") || strings.HasSuffix(host, "naxclow.com.cn")) {
+		cloudHTTP.ServeHTTP(w, r)
+		return
+	}
 	diags.Add("http", r.RemoteAddr, map[string]any{
 		"method": r.Method, "host": r.Host, "url": r.URL.RequestURI(), "headers": r.Header, "status": 404,
 	})
@@ -68,10 +80,7 @@ func apiUnknown(w http.ResponseWriter, r *http.Request) {
 // apiDiagnostics returns a JSON file to attach to a GitHub issue. Private data is hidden.
 func apiDiagnostics(w http.ResponseWriter, _ *http.Request) {
 	opts, _ := readAddonOptions()
-	devices := []deviceJSON{}
-	for _, d := range server.Devices() {
-		devices = append(devices, toJSON(d))
-	}
+	devices := allDevices()
 	events, logs := diags.Snapshot()
 	hide := diag.NewLabels()
 	for i, l := range logs {

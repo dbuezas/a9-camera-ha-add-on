@@ -33,6 +33,9 @@ type Server struct {
 	// or starts or stops streaming. It must not block.
 	OnUpdate func(*Device)
 
+	// OnDoorbell is called after each alert of a doorbell. It must not block.
+	OnDoorbell func(uid string)
+
 	// OnTrace, if set, gets what a camera sends before it is registered: HTTP API requests
 	// and the first TCP packet. For diagnostics. It must not block.
 	OnTrace func(kind, addr string, data map[string]any)

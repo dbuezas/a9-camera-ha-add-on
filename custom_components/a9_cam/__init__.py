@@ -14,7 +14,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .api import A9Client, A9Error
-from .const import SIGNAL_DEVICE, SIGNAL_NEW_DEVICE
+from .const import SIGNAL_DEVICE, SIGNAL_NEW_DEVICE, SIGNAL_NEW_DOORBELL
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -22,6 +22,8 @@ PLATFORMS = [
     Platform.BINARY_SENSOR,
     Platform.BUTTON,
     Platform.CAMERA,
+    Platform.EVENT,
+    Platform.IMAGE,
     Platform.SELECT,
     Platform.SENSOR,
     Platform.SWITCH,
@@ -37,19 +39,25 @@ class A9Hub:
         self.hass = hass
         self.client = client
         self.devices: dict[str, dict[str, Any]] = {}
+        self.connected = True  # to the add-on
 
     def update(self, state: dict[str, Any]) -> None:
         uid = state["uid"]
         new = uid not in self.devices
+        new_doorbell = state.get("doorbell") and not self.devices.get(uid, {}).get("doorbell")
+        self.connected = True
         self.devices[uid] = state
         if new:
             async_dispatcher_send(self.hass, SIGNAL_NEW_DEVICE, uid)
         else:
             async_dispatcher_send(self.hass, SIGNAL_DEVICE.format(uid))
+        if new_doorbell:  # a doorbell is known by its first alert, maybe after its camera
+            async_dispatcher_send(self.hass, SIGNAL_NEW_DOORBELL, uid)
 
     def set_all_offline(self) -> None:
+        self.connected = False
         for uid, state in self.devices.items():
-            if state.get("online"):
+            if state.get("online") or state.get("doorbell"):
                 state["online"] = False
                 async_dispatcher_send(self.hass, SIGNAL_DEVICE.format(uid))
 

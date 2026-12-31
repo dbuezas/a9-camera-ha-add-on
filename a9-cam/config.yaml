@@ -1,5 +1,5 @@
-name: A9 Camera
-version: 3.3.0
+name: A9 Camera (test #20)
+version: 3.3.0-issue20.1
 slug: a9-cam
 description: Local server for A9 / V720 mini cameras, no cloud
 url: https://github.com/dbuezas/a9-camera-ha-add-on
@@ -33,8 +33,12 @@ options:
   log_level: info
   camera_http_port: 80
   mqtt_broker: false
+  cloud_relay: false
 schema:
   log_level: list(trace|debug|info|warn|error)
   camera_http_port: int(0,65535)
   mqtt_broker: bool
+  cloud_relay: bool
+  mqtt_port: port?
+  mqtt_upstream: str?
   mqtt_forward: str?

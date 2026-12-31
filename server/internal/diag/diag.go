@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	maxEvents   = 1000
+	maxEvents   = 5000 // a whole relay capture (#18)
 	maxLogLines = 1000
 	maxText     = 4096 // longer strings in events are cut
 )

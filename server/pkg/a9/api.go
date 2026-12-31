@@ -25,7 +25,7 @@ const (
 // HandleAPI answers the bootstrap requests of the camera (POST /app/api/...)
 func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 	var data any
-	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, maxAPIBody))
 	s.cam(r.URL.Query().Get("devicesCode"))
 
 	switch strings.TrimPrefix(r.URL.Path, APIPrefix) {
@@ -76,11 +76,15 @@ func (s *Server) HandleAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).Str("path", r.URL.Path).Msg("[a9] bootstrap")
 
-	case "ApiAlertRecord/a9SendAlertV3":
+	case apiAlert:
 		// firmware 2026 (#19) reports motion alerts. The answer is a guess, cameras accept any.
 		uid := s.alert(r, reqBody)
 		s.Log.Info().Str("uid", uid).Str("addr", r.RemoteAddr).
 			Str("query", r.URL.RawQuery).Str("body", string(reqBody)).Msg("[a9] alert")
+
+	case apiDoorbellAlert:
+		// a doorbell sends a photo when somebody presses the button (#20). The answer is a guess.
+		s.doorbellAlert(r, reqBody)
 
 	default:
 		s.Log.Warn().Str("path", r.URL.Path).Msg("[a9] unknown api request")
@@ -158,7 +162,7 @@ func (s *Server) traceHTTP(r *http.Request, reqBody []byte, status int, resBody 
 		"host":     r.Host,
 		"url":      r.URL.RequestURI(),
 		"headers":  r.Header,
-		"body":     string(reqBody),
+		"body":     BodyText(r.Header.Get("Content-Type"), reqBody),
 		"status":   status,
 		"response": string(resBody),
 	})

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
@@ -11,9 +12,10 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import A9ConfigEntry, A9Hub
-from .const import DOMAIN, SIGNAL_DEVICE, SIGNAL_NEW_DEVICE
+from .const import DOMAIN, SIGNAL_DEVICE, SIGNAL_NEW_DEVICE, SIGNAL_NEW_DOORBELL
 
 
 class A9Entity(Entity):
@@ -70,6 +72,41 @@ class A9Entity(Entity):
 
     async def send(self, content: dict[str, Any]) -> None:
         await self.hub.client.command(self.uid, content)
+
+
+class A9DoorbellEntity(A9Entity):
+    """Entity of a doorbell. It sleeps most of the time, so it does not need to be online."""
+
+    @property
+    def doorbell(self) -> dict[str, Any]:
+        return self.state_data.get("doorbell") or {}
+
+    def doorbell_time(self, key: str) -> datetime | None:
+        value = self.doorbell.get(key)
+        return dt_util.parse_datetime(value) if value else None
+
+    @property
+    def available(self) -> bool:
+        return self.hub.connected and bool(self.doorbell)
+
+
+def setup_doorbell_entities(
+    hass: HomeAssistant,
+    entry: A9ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+    factory: Callable[[A9Hub, str], list[Entity]],
+) -> None:
+    """Like setup_platform_entities, only for doorbells."""
+    hub = entry.runtime_data
+
+    @callback
+    def add(uid: str) -> None:
+        async_add_entities(factory(hub, uid))
+
+    for uid, state in hub.devices.items():
+        if state.get("doorbell"):
+            add(uid)
+    entry.async_on_unload(async_dispatcher_connect(hass, SIGNAL_NEW_DOORBELL, add))
 
 
 def setup_platform_entities(

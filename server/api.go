@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -26,6 +27,14 @@ type deviceJSON struct {
 	Info        map[string]any `json:"info"`
 	Audio       bool           `json:"audio"`
 	LastAlert   *time.Time     `json:"last_alert"` // probably motion, null: none since the add-on started
+	Doorbell    *doorbellJSON  `json:"doorbell"`   // null: not a doorbell
+}
+
+// doorbellJSON is what a doorbell sent when it was awake (#20)
+type doorbellJSON struct {
+	LastRing  *time.Time `json:"last_ring"`
+	PhotoAt   *time.Time `json:"photo_at"` // the photo is at /dev/{uid}/photo
+	BatteryMV int        `json:"battery_mv"`
 }
 
 func toJSON(d *a9.Device) deviceJSON {
@@ -38,24 +47,46 @@ func toJSON(d *a9.Device) deviceJSON {
 	return deviceJSON{
 		UID: d.UID, Online: d.Online(), Streaming: d.Streaming(),
 		Host: host, Port: p, ConnectedAt: d.ConnectedAt, Info: info,
-		Audio: d.Settings().Audio, LastAlert: lastAlert(d),
+		Audio: d.Settings().Audio, LastAlert: timeOrNil(d.LastAlert()), Doorbell: toDoorbellJSON(d.UID),
 	}
 }
 
-func lastAlert(d *a9.Device) *time.Time {
-	if at := d.LastAlert(); !at.IsZero() {
-		return &at
+func toDoorbellJSON(uid string) *doorbellJSON {
+	d, ok := server.Doorbell(uid)
+	if !ok {
+		return nil
 	}
-	return nil
+	return &doorbellJSON{LastRing: timeOrNil(d.RingAt), PhotoAt: timeOrNil(d.PhotoAt), BatteryMV: d.BatteryMV}
 }
 
-func apiDevices(w http.ResponseWriter, _ *http.Request) {
+// allDevices returns the connected cameras, and the doorbells that are not connected
+func allDevices() []deviceJSON {
 	items := []deviceJSON{}
 	for _, d := range server.Devices() {
 		items = append(items, toJSON(d))
 	}
+	for _, d := range server.Doorbells() {
+		if !slices.ContainsFunc(items, func(i deviceJSON) bool { return i.UID == d.UID }) {
+			items = append(items, sleepingJSON(d.UID))
+		}
+	}
+	return items
+}
+
+func sleepingJSON(uid string) deviceJSON {
+	return deviceJSON{UID: uid, Info: map[string]any{}, Audio: true, Doorbell: toDoorbellJSON(uid)}
+}
+
+func timeOrNil(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func apiDevices(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(items)
+	_ = json.NewEncoder(w).Encode(allDevices())
 }
 
 // apiCommand sends a JSON object to the camera, ex: {"code":202,"IrLed":1}.
@@ -125,8 +156,18 @@ type events struct {
 
 var bus = &events{clients: map[chan []byte]struct{}{}}
 
-func (e *events) publish(d *a9.Device) {
-	b := mustJSON(toJSON(d))
+func (e *events) publish(d *a9.Device) { e.send(toJSON(d)) }
+
+func (e *events) publishDoorbell(uid string) {
+	if d := server.Get(uid); d != nil {
+		e.publish(d)
+		return
+	}
+	e.send(sleepingJSON(uid))
+}
+
+func (e *events) send(d deviceJSON) {
+	b := mustJSON(d)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for c := range e.clients {
@@ -168,8 +209,8 @@ func apiEvents(w http.ResponseWriter, r *http.Request) {
 		return rc.Flush()
 	}
 
-	for _, d := range server.Devices() {
-		if write(mustJSON(toJSON(d))) != nil {
+	for _, d := range allDevices() {
+		if write(mustJSON(d)) != nil {
 			return
 		}
 	}
@@ -217,6 +258,9 @@ func discover(httpPort int) {
 type addonOptions struct {
 	LogLevel       string `json:"log_level"`
 	CameraHTTPPort *int   `json:"camera_http_port"`
+	CloudRelay     bool   `json:"cloud_relay"`
+	MQTTUpstream   string `json:"mqtt_upstream"`
+	MQTTPort       int    `json:"mqtt_port"`
 	MQTTBroker     bool   `json:"mqtt_broker"`
 	MQTTForward    string `json:"mqtt_forward"`
 }

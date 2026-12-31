@@ -23,15 +23,20 @@ func TestRedactString(t *testing.T) {
 		"fw 202509111709 at 15:04:05.000": "fw 202509111709 at 15:04:05.000",
 		// JSON inside a log line
 		`tcp: {"code":4,"ssid":"MyHome","wifiPwd":1234,"fw":"x"}`: `tcp: {"code":4,"ssid":"***","wifiPwd":***,"fw":"x"}`,
-		`got \"pwd\":\"hunter2\"`: `got \"pwd\":\"***\"`,
+		`got \"pwd\":\"hunter2\"`:                                 `got \"pwd\":\"***\"`,
 		// a Go map printed in a log line (#19: a debug line showed the MQTT password)
 		`[mqtt] map[client_id:080c0e0847F1 password:"d07894d2a9" protocol:MQTT username:080c0e0847F1 will_payload:{"token":"abc"}]`: `[mqtt] map[client_id:080c0e****F1 password:*** protocol:MQTT username:*** will_payload:{"token":"***"}]`,
 		// a password with quotes in it (#19: only the first quote was hidden)
 		`packet={"level":4,"password":"\"d0aaaaaaa9\"","protocol":"MQTT"}`: `packet={"level":4,"password":"***","protocol":"MQTT"}`,
-		`x {\"pwd\":\"\\\"hunter2\\\"\",\"n\":1}`:                       `x {\"pwd\":\"***\",\"n\":1}`,
+		`x {\"pwd\":\"\\\"hunter2\\\"\",\"n\":1}`:                          `x {\"pwd\":\"***\",\"n\":1}`,
 		`cut {"token":"abc`: `cut {"token":"***"`,
 		// the body of an alert (#19)
 		"[a9] alert body=devicesCode=080c0e0847F1&random=ABCDEF&token=0123456789 query=": "[a9] alert body=devicesCode=080c0e****F1&random=***&token=*** query=",
+		// a photo in the cloud (#20), also with escaped slashes and in an escaped string
+		`{"code":200,"data":{"url":"https://img.example.com/a/b.jpg?Expires=1&Signature=x"}}`: `{"code":200,"data":{"url":"<media ***>"}}`,
+		`x {"url":"https:\/\/img.example.com\/b.JPG","n":1}`:                                  `x {"url":"<media ***>","n":1}`,
+		`x {\"url\":\"https://img.example.com/b.jpg\",\"n\":1}`:                               `x {\"url\":\"<media ***>\",\"n\":1}`,
+		"file=<file ALERTAA.jpg image/jpeg 25000 bytes>":                                      "file=<file ALERTAA.jpg image/jpeg 25000 bytes>",
 		// JSON text is redacted by key
 		`{"ssid":"MyHome","pwd":"hunter2","uid":"0800c0007889","host":"8.8.8.8"}`: `{"host":"<public-ip>","pwd":"***","ssid":"***","uid":"0800c0****89"}`,
 	} {

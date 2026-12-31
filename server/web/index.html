@@ -61,6 +61,31 @@
     ];
     const cards = {};
 
+    // a doorbell sleeps: show the photo and the time of its last press
+    function bell(uid) {
+      const el = document.createElement("div");
+      el.className = "card";
+      el.innerHTML = `
+        <img alt="Photo of the last visitor">
+        <div class="body">
+          <div class="title"><b></b><span class="muted">doorbell</span></div>
+          <div class="row"><div class="label">Last press</div><span class="ring"></span></div>
+          <div class="row"><div class="label">Battery</div><span class="battery"></span></div>
+        </div>`;
+      el.querySelector("b").textContent = uid;
+      return el;
+    }
+
+    function updateBell(el, uid, d) {
+      const img = el.querySelector("img");
+      if (d.photo_at && img.dataset.at !== d.photo_at) {
+        img.dataset.at = d.photo_at;
+        img.src = `dev/${uid}/photo?t=${encodeURIComponent(d.photo_at)}`;
+      }
+      el.querySelector(".ring").textContent = d.last_ring ? new Date(d.last_ring).toLocaleString() : "none yet";
+      el.querySelector(".battery").textContent = d.battery_mv ? `${(d.battery_mv / 1000).toFixed(2)} V` : "unknown";
+    }
+
     function card(cam) {
       const el = document.createElement("div");
       el.className = "card";
@@ -158,9 +183,10 @@
     }
 
     async function update() {
-      let list;
+      let list, bells;
       try {
         list = await (await fetch("dev/list")).json();
+        bells = (await (await fetch("api/devices")).json()).filter(d => d.doorbell);
       } catch (e) {
         document.getElementById("status").textContent = "Server unreachable";
         return;
@@ -179,8 +205,17 @@
         cards[cam.uid].querySelector(".state").innerHTML =
           `<span class="dot ${cam.streaming ? "on" : ""}"></span>${cam.host}${v}`;
       }
+      for (const { uid, doorbell } of bells) {
+        const key = `bell ${uid}`;
+        seen.add(key);
+        if (!cards[key]) {
+          cards[key] = bell(uid);
+          document.getElementById("cams").appendChild(cards[key]);
+        }
+        updateBell(cards[key], uid, doorbell);
+      }
       for (const uid of Object.keys(cards)) {
-        if (!seen.has(uid) && !cards[uid].querySelector(".test").disabled) { cards[uid].remove(); delete cards[uid]; }
+        if (!seen.has(uid) && !cards[uid].querySelector(".test")?.disabled) { cards[uid].remove(); delete cards[uid]; }
       }
     }
 

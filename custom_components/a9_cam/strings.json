@@ -49,6 +49,9 @@
           "no_file": "No file",
           "corrupted": "Corrupted"
         }
+      },
+      "battery_voltage": {
+        "name": "Battery voltage"
       }
     },
     "switch": {
@@ -63,6 +66,16 @@
       },
       "audio": {
         "name": "Audio"
+      }
+    },
+    "event": {
+      "ring": {
+        "name": "Doorbell"
+      }
+    },
+    "image": {
+      "visitor": {
+        "name": "Last visitor"
       }
     }
   }

@@ -66,6 +66,8 @@ var (
 	reQuery      = regexp.MustCompile(`(?i)\b([a-z_]*(?:token|random|pwd|pass|secret|sign|ssid|auth|key)[a-z_]*)=([^&\s"',;]+)`)
 	// password:"x" or token:x, as fmt prints a Go map
 	reField = regexp.MustCompile(`(?i)\b([a-z_]*(?:token|random|pwd|pass|secret|sign|ssid|auth|username|wifi)[a-z_]*):(\\?"[^"\\]*\\?"|[^\s\]]+)`)
+	// the address or path of a picture or video in the cloud: whoever has it may see the visitor (#20)
+	reMedia = regexp.MustCompile(`(?i)[^\s"'=<>]*/[^\s"'<>]*\.(?:jpe?g|png|mp4|avi)\b[^\s"'<>]*`)
 	reIPv4  = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	reIPv6  = regexp.MustCompile(`[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{0,4}){2,7}`)
 	reMAC   = regexp.MustCompile(`\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b`)
@@ -165,6 +167,9 @@ func (l *Labels) hideSecrets(s string) string {
 			return sub[1] + l.hide(sub[2])
 		})
 	}
+	s = reMedia.ReplaceAllStringFunc(s, func(m string) string {
+		return "<media " + l.hide(m) + ">" + m[len(strings.TrimRight(m, `\`)):] // a quote after it may be escaped
+	})
 	hide(reJSONKey, `"`)
 	hide(reJSONKeyEsc, `\"`)
 	s = reQuery.ReplaceAllStringFunc(s, func(m string) string {

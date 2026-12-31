@@ -43,6 +43,7 @@ func setup(t *testing.T) (*fakecam.Cam, string, string) {
 		log = zerolog.Nop()
 		server = a9.NewServer()
 		server.OnUpdate = bus.publish
+		server.OnDoorbell = bus.publishDoorbell
 		server.OnSample = sampleFrame
 		server.OnTrace = func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
 		streams = hub.New(func(name string) (core.Producer, error) { return server.Dial("a9:" + name) })
@@ -415,7 +416,7 @@ func TestMQTTCamera(t *testing.T) {
 	require.NoError(t, err)
 	addr := free.Addr().String()
 	free.Close()
-	serveMQTT(addr, "")
+	serveMQTT(addr, "", "", nil)
 
 	const uid = "5c000e00AB12"
 	str := func(s string) string { return string([]byte{0, byte(len(s))}) + s }

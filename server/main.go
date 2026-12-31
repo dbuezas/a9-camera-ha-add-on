@@ -17,8 +17,10 @@ import (
 	"github.com/AlexxIT/go2rtc/pkg/core"
 	"github.com/AlexxIT/go2rtc/pkg/magic"
 	"github.com/AlexxIT/go2rtc/pkg/mjpeg"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/cloud"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/diag"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/hub"
+	"github.com/dbuezas/a9-camera-ha-add-on/server/internal/mqttspy"
 	"github.com/dbuezas/a9-camera-ha-add-on/server/pkg/a9"
 	"github.com/rs/zerolog"
 )
@@ -31,7 +33,8 @@ var (
 	server  *a9.Server
 	streams *hub.Hub
 
-	rtspPort int // 0: off
+	rtspPort  int         // 0: off
+	cloudHTTP *cloud.HTTP // relay mode (#18): camera API requests go to the real cloud
 )
 
 func main() {
@@ -42,11 +45,17 @@ func main() {
 	rtspAddr := flag.String("rtsp", ":8556", "RTSP address, empty to disable")
 	host := flag.String("host", "", "IP announced to the cameras (default: the IP they connected to)")
 	mqttAddr := flag.String("mqtt", "", "MQTT broker address, ex: :1883, cameras with newer firmware need it (empty: off)")
+	relay := flag.Bool("relay", false, "pass the cameras on to the real Naxclow cloud and record both sides, no local video (#18)")
+	mqttUpstream := flag.String("mqtt-upstream", "v720.p2p.naxclow.com:1883", "real MQTT broker for -relay")
 	mqttForward := flag.String("mqtt-forward", "", "broker for MQTT clients that are not cameras, ex: 127.0.0.1:1885 (#19)")
 	level := flag.String("log", "", "log level: trace, debug, info, warn, error (default: add-on option or info)")
 	flag.Parse()
 
 	opts, isAddon := readAddonOptions()
+	mqttDefault := ":1883"
+	if opts.MQTTPort > 0 {
+		mqttDefault = ":" + strconv.Itoa(opts.MQTTPort)
+	}
 	set := map[string]bool{}
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if *level == "" {
@@ -61,14 +70,23 @@ func main() {
 		}
 		// off by default: after a host restart it could take the port before Mosquitto does
 		if !set["mqtt"] && (opts.MQTTBroker || opts.MQTTForward != "") {
-			*mqttAddr = ":1883"
+			*mqttAddr = mqttDefault
 		}
 		if !set["mqtt-forward"] && opts.MQTTForward != "" {
 			*mqttForward = opts.MQTTForward
 		}
+		if !set["relay"] {
+			*relay = opts.CloudRelay
+		}
+		if !set["mqtt-upstream"] && opts.MQTTUpstream != "" {
+			*mqttUpstream = opts.MQTTUpstream
+		}
 		if *settingsPath == "" {
 			*settingsPath = "/data/settings.json"
 		}
+	}
+	if *relay && *mqttAddr == "" {
+		*mqttAddr = mqttDefault
 	}
 	lvl, err := zerolog.ParseLevel(*level)
 	if err != nil || *level == "" {
@@ -89,6 +107,7 @@ func main() {
 	server.TCPPort = *camPort
 	server.Host = *host
 	server.OnUpdate = bus.publish
+	server.OnDoorbell = bus.publishDoorbell
 	server.OnTrace = func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
 	server.OnSample = sampleFrame
 	server.SettingsPath = *settingsPath
@@ -98,6 +117,20 @@ func main() {
 		return server.Dial("a9:" + name)
 	})
 
+	upstream := ""
+	var rewriteMQTT mqttspy.Rewrite
+	serveTCP, serveUDP := server.ServeTCP, server.ServeUDP
+	if *relay {
+		upstream = *mqttUpstream
+		trace := func(kind, addr string, data map[string]any) { diags.Add(kind, addr, data) }
+		data := &cloud.Data{Dial: cloud.Dial, Log: log, Trace: trace, Host: *host, Port: *camPort}
+		cloudHTTP = &cloud.HTTP{Dial: cloud.Dial, Log: log, Trace: trace, Rewrite: data.RewriteHTTP, Observe: server.ObserveAPI}
+		rewriteMQTT = data.Rewrite
+		serveTCP, serveUDP = data.ServeTCP, data.ServeUDP
+		log.Warn().Str("mqtt_upstream", upstream).
+			Msg("[main] relay mode: cameras talk to the real Naxclow cloud through this server, no local video")
+	}
+
 	camAddr := ":" + strconv.Itoa(*camPort)
 
 	tcp, err := net.Listen("tcp", camAddr)
@@ -105,14 +138,14 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("[main] camera tcp")
 	}
-	go func() { log.Fatal().Err(server.ServeTCP(tcp)).Msg("[main] camera tcp") }()
+	go func() { log.Fatal().Err(serveTCP(tcp)).Msg("[main] camera tcp") }()
 
 	udpAddr, _ := net.ResolveUDPAddr("udp", camAddr)
 	udp, err := net.ListenUDP("udp", udpAddr)
 	if err != nil {
 		log.Fatal().Err(err).Msg("[main] camera udp")
 	}
-	go func() { log.Fatal().Err(server.ServeUDP(udp)).Msg("[main] camera udp") }()
+	go func() { log.Fatal().Err(serveUDP(udp)).Msg("[main] camera udp") }()
 
 	if *rtspAddr != "" {
 		ln, err := net.Listen("tcp", *rtspAddr)
@@ -123,7 +156,7 @@ func main() {
 		go serveRTSP(ln)
 	}
 
-	serveMQTT(*mqttAddr, *mqttForward)
+	serveMQTT(*mqttAddr, upstream, *mqttForward, rewriteMQTT)
 
 	mux := routes()
 
@@ -150,10 +183,17 @@ func main() {
 
 func routes() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST "+a9.APIPrefix, server.HandleAPI)
+	mux.HandleFunc("POST "+a9.APIPrefix, func(w http.ResponseWriter, r *http.Request) {
+		if cloudHTTP != nil {
+			cloudHTTP.ServeHTTP(w, r)
+			return
+		}
+		server.HandleAPI(w, r)
+	})
 	mux.HandleFunc("GET /dev/list", apiList)
 	mux.HandleFunc("GET /dev/{uid}/live", apiMJPEG)
 	mux.HandleFunc("GET /dev/{uid}/snapshot", apiSnapshot)
+	mux.HandleFunc("GET /dev/{uid}/photo", apiPhoto)
 	mux.HandleFunc("GET /dev/{uid}/cmd", apiCommand)
 	mux.HandleFunc("GET /api/devices", apiDevices)
 	mux.HandleFunc("GET /api/events", apiEvents)
@@ -225,6 +265,13 @@ func apiMJPEG(w http.ResponseWriter, r *http.Request) {
 // without waking the camera, which saves battery.
 func apiSnapshot(w http.ResponseWriter, r *http.Request) {
 	uid := r.PathValue("uid")
+	// a doorbell that sleeps has no live picture, show the photo of its last alert (#20)
+	if server.Get(uid) == nil {
+		if d, ok := server.Doorbell(uid); ok && d.Photo != nil {
+			writeJPEG(w, d.Photo)
+			return
+		}
+	}
 	if maxAge, err := strconv.Atoi(r.URL.Query().Get("max_age")); err == nil {
 		if dev := server.Get(uid); dev != nil {
 			if b, at := dev.LastFrame(); b != nil && time.Since(at) <= time.Duration(maxAge)*time.Second {
@@ -256,6 +303,16 @@ func apiSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJPEG(w, mjpeg.FixJPEG(b))
+}
+
+// apiPhoto returns the photo of the last alert of a doorbell
+func apiPhoto(w http.ResponseWriter, r *http.Request) {
+	d, _ := server.Doorbell(r.PathValue("uid"))
+	if d.Photo == nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJPEG(w, d.Photo)
 }
 
 func writeJPEG(w http.ResponseWriter, b []byte) {

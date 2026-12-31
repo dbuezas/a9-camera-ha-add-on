@@ -360,6 +360,22 @@ func parse(typ, flags byte, body []byte, level *byte) (map[string]any, []byte) {
 
 	case typeDisconnect:
 		return map[string]any{"packet": "disconnect"}, nil
+
+	// packets a broker sends, seen only when relaying to the real one
+	case typeConnack:
+		return map[string]any{"packet": "connack", "body": diag.Text(body)}, nil
+	case typeSuback:
+		return map[string]any{"packet": "suback", "body": diag.Text(body)}, nil
+	case typeUnsuback:
+		return map[string]any{"packet": "unsuback"}, nil
+	case typePuback:
+		return map[string]any{"packet": "puback"}, nil
+	case typePubrec:
+		return map[string]any{"packet": "pubrec"}, nil
+	case typePubcomp:
+		return map[string]any{"packet": "pubcomp"}, nil
+	case typePingresp:
+		return map[string]any{"packet": "pong"}, nil
 	}
 	return map[string]any{"packet": "unknown", "type": typ, "flags": flags, "body": diag.Text(body)}, nil
 }

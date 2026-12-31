@@ -71,6 +71,9 @@ Version 3 is a rewrite in Go. It does not use Python or FFmpeg anymore.
 | `log_level` | `info` | `debug` shows every camera message and stream statistics |
 | `camera_http_port` | `80` | Port for the cameras' cloud calls. They always call port 80, so only change it if another add-on uses port 80 and forwards `/app/api/` to this add-on (port 8557). `0` turns it off. |
 | `mqtt_broker` | `false` | Turns on the MQTT broker on port 1883 that cameras with newer firmware need. See [MQTT](#mqtt). |
+| `cloud_relay` | `false` | Only in this test build (#20). The cameras talk to the real Naxclow cloud through the add-on, and the diagnostics file has what both sides say, without pictures. There is no local video in this mode. |
+| `mqtt_port` | `1883` | Only in this test build. Another port for the broker or the relay, if Mosquitto uses 1883 and your router can redirect the port. |
+| `mqtt_upstream` | `v720.p2p.naxclow.com:1883` | Only in this test build. The real MQTT broker for `cloud_relay`. |
 | `mqtt_forward` | | Where MQTT clients that are not cameras go, for example `127.0.0.1:1885`. Turns the broker on too. See [MQTT](#mqtt). |
 
 ## MQTT

@@ -66,12 +66,20 @@ class A9Client:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise A9Error(str(err)) from err
 
+    async def photo(self, uid: str) -> bytes:
+        """The photo of the last alert of a doorbell."""
+        return await self._image(f"/dev/{uid}/photo")
+
     async def snapshot(self, uid: str, max_age: int | None = None) -> bytes:
         """A JPEG frame. With max_age, a frame that recent is reused without waking the camera."""
-        params = {"max_age": str(max_age)} if max_age is not None else None
+        return await self._image(
+            f"/dev/{uid}/snapshot", {"max_age": str(max_age)} if max_age is not None else None
+        )
+
+    async def _image(self, path: str, params: dict[str, str] | None = None) -> bytes:
         try:
             async with self._session.get(
-                f"{self.base}/dev/{uid}/snapshot", params=params, timeout=aiohttp.ClientTimeout(total=20)
+                f"{self.base}{path}", params=params, timeout=aiohttp.ClientTimeout(total=20)
             ) as res:
                 res.raise_for_status()
                 return await res.read()

@@ -133,3 +133,46 @@ async def test_offline_when_addon_stops(hass: HomeAssistant, addon: int, binarie
     subprocess.run(["pkill", "-f", f"fakecam -server 127.0.0.1:.* -uid {UID}"], check=False)
     await _until(hass, lambda: hass.states.get(ir).state == "unavailable")
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_doorbell(hass: HomeAssistant, addon: int) -> None:
+    """A doorbell is known by its first press (#20): event, photo and battery, while it sleeps."""
+    import urllib.request
+
+    from homeassistant.components.image import async_get_image
+
+    uid = "1e2023ABCD8E"
+    entry = await _setup(hass, addon)
+
+    def press(photo: bytes) -> None:
+        fields = {"devicesCode": uid, "recordType": "alert", "type": "1", "battery": "3984"}
+        body = b"".join(
+            f'--XX\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode() for k, v in fields.items()
+        )
+        body += b'--XX\r\nContent-Disposition: form-data; name="file"; filename="ALERTAA.jpg"\r\n'
+        body += b"Content-Type: image/jpeg\r\n\r\n" + photo + b"\r\n--XX--\r\n"
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{addon}/app/api/ApiAlertRecord/v6SendAlertV2",
+            data=body,
+            headers={"Content-Type": "multipart/form-data; boundary=XX"},
+        )
+        urllib.request.urlopen(req, timeout=5).read()
+
+    def entity(platform: str, key: str) -> str | None:
+        return er.async_get(hass).async_get_entity_id(platform, DOMAIN, f"{uid}_{key}")
+
+    def state(platform: str, key: str) -> str | None:
+        entity_id = entity(platform, key)
+        found = hass.states.get(entity_id) if entity_id else None
+        return found.state if found else None
+
+    await hass.async_add_executor_job(press, b"\xff\xd8ONE")
+    await _until(hass, lambda: state("event", "ring") not in (None, "unknown", "unavailable"))
+    first = state("event", "ring")
+    assert float(state("sensor", "battery_voltage")) == 3.984
+    assert (await async_get_image(hass, entity("image", "visitor"))).content == b"\xff\xd8ONE"
+
+    await hass.async_add_executor_job(press, b"\xff\xd8TWO")
+    await _until(hass, lambda: state("event", "ring") != first)
+    assert (await async_get_image(hass, entity("image", "visitor"))).content == b"\xff\xd8TWO"
+    await hass.config_entries.async_unload(entry.entry_id)

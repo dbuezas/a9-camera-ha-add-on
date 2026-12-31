@@ -20,6 +20,8 @@ type camState struct {
 	mqttAt  time.Time
 	alertAt time.Time
 
+	doorbell *Doorbell // nil: not a doorbell. A new value for each alert, never changed.
+
 	confCheck bool // it asked getA9ConfCheck, so it finds the TCP server without help
 
 	// its MQTT connection, for CodeOpenReq
